@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SOLSTICE — First-Person Hand-Tracked Blaster Gallery</title>
+    <meta
+      name="description"
+      content="A first-person 3D browser gallery where your webcam turns your hand into a controller. Mirror every wrist angle and finger joint, form a finger gun to transform into a solar blaster, lower your thumb to fire once, and lift to reset."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Outfit:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <!-- Fullscreen 3D WebGL Viewport -->
+    <main id="viewport" class="viewport">
+      <canvas id="game-canvas" aria-label="Solstice 3D First-Person Shooting Gallery"></canvas>
+
+      <!-- 3D-projected floating score / feedback popups -->
+      <div id="popup-layer" class="popup-layer" aria-hidden="true"></div>
+
+      <!-- Screen-space Aim Reticle (synced directly to 3D blaster raycast) -->
+      <div id="reticle" class="reticle is-hidden" aria-hidden="true">
+        <svg class="reticle-svg" viewBox="0 0 96 96" width="96" height="96">
+          <!-- Outer precision ring -->
+          <circle class="reticle-ring-bg" cx="48" cy="48" r="24" />
+          <circle class="reticle-ring" cx="48" cy="48" r="24" />
+          <!-- Target-lock brackets -->
+          <path class="reticle-bracket" d="M22 32 L22 22 L32 22" />
+          <path class="reticle-bracket" d="M64 22 L74 22 L74 32" />
+          <path class="reticle-bracket" d="M74 64 L74 74 L64 74" />
+          <path class="reticle-bracket" d="M32 74 L22 74 L22 64" />
+          <!-- Crosshair ticks -->
+          <line class="reticle-tick" x1="48" y1="15" x2="48" y2="25" />
+          <line class="reticle-tick" x1="48" y1="71" x2="48" y2="81" />
+          <line class="reticle-tick" x1="15" y1="48" x2="25" y2="48" />
+          <line class="reticle-tick" x1="71" y1="48" x2="81" y2="48" />
+          <!-- Center pip -->
+          <circle class="reticle-dot" cx="48" cy="48" r="2.6" />
+        </svg>
+        <div id="reticle-hint" class="reticle-hint">LIFT THUMB</div>
+      </div>
+
+      <!-- Wave / Sweep Banner -->
+      <div id="banner-toast" class="banner-toast" aria-live="polite"></div>
+
+      <!-- Top HUD Bar (shown during gameplay / range practice) -->
+      <header id="hud-top" class="hud-top is-hidden">
+        <div class="hud-group hud-score-panel">
+          <div class="hud-stat">
+            <span class="hud-label">SCORE</span>
+            <span id="hud-score" class="hud-value mono">0</span>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-stat">
+            <span class="hud-label">STREAK</span>
+            <span id="hud-streak" class="hud-value mono accent-brass">×1</span>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-stat hud-stat-compact">
+            <span class="hud-label">ACC</span>
+            <span id="hud-accuracy" class="hud-value mono">100%</span>
+          </div>
+        </div>
+
+        <div class="hud-group hud-timer-panel">
+          <span id="hud-mode-label" class="hud-label">SOLAR TRIAL</span>
+          <span id="hud-timer" class="hud-timer mono">60.0</span>
+          <div class="timer-track">
+            <div id="hud-timer-fill" class="timer-fill"></div>
+          </div>
+        </div>
+
+        <div class="hud-group hud-controls-panel">
+          <button id="btn-input-mode" class="icon-btn" title="Switch between Webcam and Mouse mode">
+            <span id="input-mode-label">WEBCAM</span>
+          </button>
+          <button id="btn-sound" class="icon-btn" title="Toggle Audio" aria-label="Toggle Audio">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M11 5L6 9H2v6h4l5 4V5z" />
+              <path id="sound-wave-1" d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path id="sound-wave-2" d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+          </button>
+          <button id="btn-settings" class="icon-btn" title="Calibration & Settings" aria-label="Calibration and Settings">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+              />
+            </svg>
+          </button>
+          <button id="btn-menu" class="icon-btn" title="Menu & Mode Select">MENU</button>
+        </div>
+      </header>
+
+      <!-- Settings Popover -->
+      <aside id="settings-popover" class="settings-popover is-hidden" aria-label="Tracking Settings">
+        <div class="popover-header">
+          <h2>Hand Calibration</h2>
+          <button id="btn-close-settings" class="close-btn" aria-label="Close Settings">&times;</button>
+        </div>
+        <div class="setting-row">
+          <label for="slider-aim-sens">
+            <span>Aim Sensitivity</span>
+            <span id="val-aim-sens" class="mono">1.15×</span>
+          </label>
+          <input id="slider-aim-sens" type="range" min="0.7" max="1.8" step="0.05" value="1.15" />
+        </div>
+        <div class="setting-row">
+          <label for="slider-thumb-thresh">
+            <span>Thumb Trigger Depth</span>
+            <span id="val-thumb-thresh" class="mono">Normal</span>
+          </label>
+          <input id="slider-thumb-thresh" type="range" min="0.28" max="0.54" step="0.02" value="0.40" />
+        </div>
+        <div class="setting-row">
+          <label for="slider-smooth">
+            <span>Aim Stabilization</span>
+            <span id="val-smooth" class="mono">Balanced</span>
+          </label>
+          <input id="slider-smooth" type="range" min="0.5" max="2.5" step="0.1" value="1.3" />
+        </div>
+        <div class="setting-toggle-row">
+          <label class="checkbox-label">
+            <input id="chk-show-pip" type="checkbox" checked />
+            <span>Show Webcam Tracker PIP</span>
+          </label>
+        </div>
+        <div class="setting-toggle-row">
+          <label class="checkbox-label">
+            <input id="chk-laser-sight" type="checkbox" checked />
+            <span>Show Solar Sight Beam</span>
+          </label>
+        </div>
+        <p class="popover-tip">
+          Tip: Point comfortably at the screen with index extended and ring/pinky curled. Snap thumb down toward your index knuckle to fire once, then lift to re-cock.
+        </p>
+      </aside>
+
+      <!-- Bottom-Left Live Webcam PIP + Hand Telemetry Dock -->
+      <aside id="tracker-dock" class="tracker-dock is-hidden" aria-label="Live Hand Telemetry">
+        <div class="tracker-visual-row">
+          <div class="pip-frame" id="pip-frame">
+            <video id="webcam-video" autoplay playsinline muted></video>
+            <canvas id="skeleton-canvas" width="208" height="156"></canvas>
+            <div id="pip-placeholder" class="pip-placeholder">
+              <span id="pip-placeholder-text">MOUSE DEMO</span>
+            </div>
+            <span id="hand-side-badge" class="hand-side-badge mono">RIGHT</span>
+          </div>
+
+          <!-- Live Thumb Hammer Trigger Gauge -->
+          <div class="hammer-gauge" title="Live Thumb Hammer Position">
+            <span class="gauge-cap">UP</span>
+            <div class="gauge-bar">
+              <div id="gauge-reset-line" class="gauge-line reset-line" title="Lift above to reset"></div>
+              <div id="gauge-fire-line" class="gauge-line fire-line" title="Drop below to fire"></div>
+              <div id="gauge-fill" class="gauge-fill"></div>
+              <div id="gauge-thumb-dot" class="gauge-thumb-dot"></div>
+            </div>
+            <span class="gauge-cap">FIRE</span>
+          </div>
+        </div>
+
+        <div class="telemetry-footer">
+          <div class="telemetry-pills">
+            <span id="pill-gesture" class="status-pill pill-hand">HAND MIRROR</span>
+            <span id="pill-trigger" class="status-pill pill-idle">FORM FINGER GUN</span>
+          </div>
+          <div id="mouse-controls-hint" class="mouse-hint is-hidden">
+            Mouse Aim · <b>Right-Click / F</b> Blaster · <b>Hold Click / Space</b> Drop Thumb
+          </div>
+        </div>
+      </aside>
+
+      <!-- Bottom-Right Compact Target Legend (only during Zen / Title or first 10s) -->
+      <aside id="legend-chip" class="legend-chip is-hidden" aria-label="Target Values">
+        <span class="legend-item"><i class="dot dot-terra"></i>Disc 100</span>
+        <span class="legend-item"><i class="dot dot-cobalt"></i>Glider 200</span>
+        <span class="legend-item"><i class="dot dot-gold"></i>Prism +3s</span>
+        <span class="legend-item"><i class="dot dot-obsidian"></i>Avoid</span>
+      </aside>
+
+      <!-- Title / Start Overlay -->
+      <section id="title-overlay" class="modal-backdrop">
+        <div class="modal-card title-card">
+          <div class="brand-header">
+            <span class="brand-kicker mono">FIRST-PERSON HAND-TRACKED GALLERY</span>
+            <h1>SOLSTICE</h1>
+            <p class="brand-subtitle">
+              Your webcam turns your bare hand into an articulated 3D clockwork instrument. Aim across the sunlit sandstone gallery and master the single-action thumb hammer.
+            </p>
+          </div>
+
+          <!-- 3-Step Visual Gesture Guide -->
+          <div class="gesture-steps" role="list">
+            <article class="gesture-step" role="listitem">
+              <div class="gesture-icon" aria-hidden="true">
+                <svg viewBox="0 0 64 64" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M22 36V19a3 3 0 0 1 6 0v13" />
+                  <path d="M28 32V14a3 3 0 0 1 6 0v18" />
+                  <path d="M34 32V17a3 3 0 0 1 6 0v16" />
+                  <path d="M40 34V24a3 3 0 0 1 6 0v18c0 9-6 14-14 14h-4c-7 0-12-5-14-12l-3-9a3 3 0 0 1 5.6-2l4.4 7" />
+                </svg>
+              </div>
+              <h3>1. Mirror Hand</h3>
+              <p>Open hand mirrors your real wrist tilt, roll, and every finger joint in 3D.</p>
+            </article>
+
+            <article class="gesture-step" role="listitem">
+              <div class="gesture-icon accent-step" aria-hidden="true">
+                <svg viewBox="0 0 64 64" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 26h26a3 3 0 0 1 0 6H24" />
+                  <path d="M26 26l4-10a3 3 0 0 1 5.6 2.2L33 26" />
+                  <path d="M24 32h11a3 3 0 0 1 0 6H24" />
+                  <path d="M24 38h9a3 3 0 0 1 0 6H22c-5 0-9-4-9-9v-9" />
+                  <line x1="45" y1="29" x2="55" y2="29" stroke-dasharray="3 3" />
+                  <circle cx="55" cy="29" r="2.5" />
+                </svg>
+              </div>
+              <h3>2. Finger Gun</h3>
+              <p>Extend your index finger and curl ring &amp; pinky to morph into the Solar Blaster.</p>
+            </article>
+
+            <article class="gesture-step" role="listitem">
+              <div class="gesture-icon" aria-hidden="true">
+                <svg viewBox="0 0 64 64" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 34h26a3 3 0 0 1 0 6H24" />
+                  <path d="M24 40h10a3 3 0 0 1 0 6H22c-5 0-8-3.5-8-8v-4" />
+                  <path d="M28 34l3-11a3 3 0 0 1 5.7 1.8L34 34" />
+                  <path d="M44 17l-4 7m0 0l-3-3m3 3l4-1" />
+                  <path d="M19 19l4-5m0 0l3 3m-3-3l-4 1" stroke-dasharray="2 2" />
+                </svg>
+              </div>
+              <h3>3. Drop &amp; Lift Thumb</h3>
+              <p>Lower your thumb to fire <strong>once</strong>, then lift it back up to re-cock the hammer.</p>
+            </article>
+          </div>
+
+          <!-- Game Mode Picker -->
+          <div class="mode-selector" role="radiogroup" aria-label="Game Mode">
+            <button id="mode-trial" class="mode-btn is-selected" data-mode="trial" role="radio" aria-checked="true">
+              <span class="mode-title">Solar Trial</span>
+              <span class="mode-meta">60s Arcade Waves · Multipliers · Time Prisms</span>
+            </button>
+            <button id="mode-zen" class="mode-btn" data-mode="zen" role="radio" aria-checked="false">
+              <span class="mode-title">Free Range</span>
+              <span class="mode-meta">Endless Practice · No Timer · Live Telemetry</span>
+            </button>
+          </div>
+
+          <!-- Primary Actions -->
+          <div class="cta-row">
+            <button id="btn-start-webcam" class="btn-primary">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M23 7l-7 5 7 5V7z" />
+                <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+              </svg>
+              <span id="btn-start-webcam-text">Enable Webcam &amp; Play</span>
+            </button>
+            <button id="btn-start-mouse" class="btn-secondary">
+              Play with Mouse Demo
+            </button>
+          </div>
+
+          <!-- Loading / Status Feedback -->
+          <div id="loader-status" class="loader-status is-hidden" role="status">
+            <div class="loader-spinner"></div>
+            <span id="loader-text">Initializing hand landmark model…</span>
+          </div>
+          <p id="error-banner" class="error-banner is-hidden" role="alert"></p>
+
+          <footer class="privacy-note">
+            All computer vision runs 100% locally in your browser via WebAssembly. Zero video ever leaves your device.
+          </footer>
+        </div>
+      </section>
+
+      <!-- End of Round Summary Overlay -->
+      <section id="summary-overlay" class="modal-backdrop is-hidden">
+        <div class="modal-card summary-card">
+          <span class="brand-kicker mono">SOLAR TRIAL COMPLETE</span>
+          <h2 id="summary-rank" class="summary-rank">GOLD MARKSMAN</h2>
+
+          <div class="summary-score-hero">
+            <span class="summary-score-label">FINAL SCORE</span>
+            <span id="summary-score" class="summary-score-value mono">0</span>
+            <span id="summary-best" class="summary-best mono">BEST 0</span>
+          </div>
+
+          <div class="summary-grid">
+            <div class="summary-stat">
+              <span class="hud-label">ACCURACY</span>
+              <span id="summary-accuracy" class="mono">0%</span>
+            </div>
+            <div class="summary-stat">
+              <span class="hud-label">BULLSEYES</span>
+              <span id="summary-bullseyes" class="mono">0</span>
+            </div>
+            <div class="summary-stat">
+              <span class="hud-label">BEST STREAK</span>
+              <span id="summary-streak" class="mono">0</span>
+            </div>
+            <div class="summary-stat">
+              <span class="hud-label">HITS / SHOTS</span>
+              <span id="summary-shots" class="mono">0 / 0</span>
+            </div>
+          </div>
+
+          <div class="cta-row">
+            <button id="btn-play-again" class="btn-primary">Play Again</button>
+            <button id="btn-switch-zen" class="btn-secondary">Free Range</button>
+            <button id="btn-back-title" class="btn-ghost">Main Menu</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
