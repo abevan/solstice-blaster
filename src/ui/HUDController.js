@@ -1,6 +1,6 @@
 /**
  * Controls HUD readouts, diegetic screen-space reticle, floating score popups,
- * settings popover, title screen, and end-of-round summary.
+ * settings popover, title screen, mobile touch action pad, and end-of-round summary.
  */
 const BEST_SCORE_KEY = 'solstice_trial_best_score_v1';
 
@@ -9,6 +9,10 @@ export class HUDController {
     this.cb = callbacks;
     this.selectedMode = 'trial';
     this.bannerTimeout = null;
+    this.inputSource = 'webcam';
+    this.isTouchDevice =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0);
 
     // Elements
     this.hudTop = document.getElementById('hud-top');
@@ -17,6 +21,7 @@ export class HUDController {
     this.reticle = document.getElementById('reticle');
     this.popupLayer = document.getElementById('popup-layer');
     this.bannerToast = document.getElementById('banner-toast');
+    this.touchControls = document.getElementById('touch-controls');
 
     this.hudScore = document.getElementById('hud-score');
     this.hudStreak = document.getElementById('hud-streak');
@@ -34,13 +39,22 @@ export class HUDController {
     this.errorBanner = document.getElementById('error-banner');
 
     this.btnStartWebcam = document.getElementById('btn-start-webcam');
+    this.btnStartWebcamText = document.getElementById('btn-start-webcam-text');
     this.btnStartMouse = document.getElementById('btn-start-mouse');
+    this.btnStartMouseText = document.getElementById('btn-start-mouse-text');
+    this.btnFlipCamera = document.getElementById('btn-flip-camera');
     this.btnInputMode = document.getElementById('btn-input-mode');
     this.inputModeLabel = document.getElementById('input-mode-label');
     this.btnSound = document.getElementById('btn-sound');
     this.btnSettings = document.getElementById('btn-settings');
     this.btnCloseSettings = document.getElementById('btn-close-settings');
     this.btnMenu = document.getElementById('btn-menu');
+
+    // Mobile touch action pad elements
+    this.btnTouchMorph = document.getElementById('btn-touch-morph');
+    this.touchMorphLabel = document.getElementById('touch-morph-label');
+    this.btnTouchFire = document.getElementById('btn-touch-fire');
+    this.touchFireLabel = document.getElementById('touch-fire-label');
 
     this.modeButtons = Array.from(document.querySelectorAll('.mode-btn'));
 
@@ -51,6 +65,8 @@ export class HUDController {
     this.valThumbThresh = document.getElementById('val-thumb-thresh');
     this.sliderSmooth = document.getElementById('slider-smooth');
     this.valSmooth = document.getElementById('val-smooth');
+    this.selectDelegate = document.getElementById('select-delegate');
+    this.valDelegate = document.getElementById('val-delegate');
     this.chkShowPip = document.getElementById('chk-show-pip');
     this.chkLaserSight = document.getElementById('chk-laser-sight');
 
@@ -62,6 +78,11 @@ export class HUDController {
     this.summaryBullseyes = document.getElementById('summary-bullseyes');
     this.summaryStreak = document.getElementById('summary-streak');
     this.summaryShots = document.getElementById('summary-shots');
+
+    if (this.isTouchDevice) {
+      if (this.btnStartWebcamText) this.btnStartWebcamText.textContent = 'Enable Camera & Play';
+      if (this.btnStartMouseText) this.btnStartMouseText.textContent = 'Play with Touch Controls';
+    }
 
     this._bindEvents();
   }
@@ -79,6 +100,10 @@ export class HUDController {
 
     this.btnStartMouse.addEventListener('click', () => {
       this.cb.onStartMouse(this.selectedMode);
+    });
+
+    this.btnFlipCamera?.addEventListener('click', () => {
+      this.cb.onFlipCamera?.();
     });
 
     this.btnInputMode.addEventListener('click', () => {
@@ -115,7 +140,40 @@ export class HUDController {
       this.cb.onReturnToMenu();
     });
 
-    // Settings sliders
+    // Mobile Touch Action Pad events
+    this.btnTouchMorph?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.cb.onTouchMorph?.();
+    });
+
+    if (this.btnTouchFire) {
+      let activeFirePointerId = null;
+      const releaseFire = (e) => {
+        if (activeFirePointerId !== null && e.pointerId !== activeFirePointerId) return;
+        activeFirePointerId = null;
+        this.btnTouchFire.classList.remove('is-pressed');
+        this.cb.onTouchFireChange?.(false);
+      };
+
+      this.btnTouchFire.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activeFirePointerId = e.pointerId;
+        try {
+          this.btnTouchFire.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if unsupported
+        }
+        this.btnTouchFire.classList.add('is-pressed');
+        this.cb.onTouchFireChange?.(true);
+      });
+      this.btnTouchFire.addEventListener('pointerup', releaseFire);
+      this.btnTouchFire.addEventListener('pointercancel', releaseFire);
+      this.btnTouchFire.addEventListener('lostpointercapture', releaseFire);
+    }
+
+    // Settings sliders & selects
     this.sliderAimSens.addEventListener('input', () => {
       const v = parseFloat(this.sliderAimSens.value);
       this.valAimSens.textContent = `${v.toFixed(2)}×`;
@@ -132,6 +190,12 @@ export class HUDController {
       const v = parseFloat(this.sliderSmooth.value);
       this.valSmooth.textContent = v <= 0.9 ? 'Snappy' : v >= 1.9 ? 'Steady' : 'Balanced';
       this.cb.onSettingsChange({ smoothing: v });
+    });
+
+    this.selectDelegate?.addEventListener('change', () => {
+      const val = this.selectDelegate.value;
+      this.setDelegateLabel(val);
+      this.cb.onDelegateChange?.(val);
     });
 
     this.chkShowPip.addEventListener('change', () => {
@@ -168,28 +232,70 @@ export class HUDController {
     this.errorBanner.classList.add('is-hidden');
   }
 
+  setDelegateLabel(delegate) {
+    if (this.valDelegate) this.valDelegate.textContent = delegate;
+    if (this.selectDelegate && this.selectDelegate.value !== delegate) {
+      this.selectDelegate.value = delegate;
+    }
+  }
+
   setInputSourceLabel(source) {
-    this.inputModeLabel.textContent = source === 'webcam' ? 'WEBCAM' : 'MOUSE DEMO';
+    this.inputSource = source;
+    if (source === 'webcam') {
+      this.inputModeLabel.textContent = this.isTouchDevice ? 'CAM' : 'CAMERA';
+    } else {
+      this.inputModeLabel.textContent = this.isTouchDevice ? 'TOUCH' : 'MOUSE DEMO';
+    }
+    this.btnFlipCamera?.classList.toggle('is-hidden', source !== 'webcam');
+    this._syncTouchControlsVisibility();
+  }
+
+  _syncTouchControlsVisibility() {
+    if (!this.touchControls) return;
+    const isPlaying =
+      this.titleOverlay.classList.contains('is-hidden') &&
+      this.summaryOverlay.classList.contains('is-hidden');
+    const showTouchPad = isPlaying && this.isTouchDevice && this.inputSource === 'mouse';
+    this.touchControls.classList.toggle('is-hidden', !showTouchPad);
+  }
+
+  updateTouchControls(telemetry) {
+    if (!this.touchControls || this.touchControls.classList.contains('is-hidden')) return;
+    if (this.touchMorphLabel) {
+      this.touchMorphLabel.textContent = telemetry.isBlaster ? 'BLASTER' : 'HAND';
+    }
+    this.btnTouchMorph?.classList.toggle('is-blaster', telemetry.isBlaster);
+
+    if (this.btnTouchFire) {
+      const fired = telemetry.isBlaster && telemetry.triggerState === 'fired';
+      this.btnTouchFire.classList.toggle('is-fired', fired);
+      this.btnTouchFire.classList.toggle('is-disabled', !telemetry.isBlaster);
+      if (this.touchFireLabel) {
+        this.touchFireLabel.textContent = !telemetry.isBlaster ? 'HAND' : fired ? 'LIFT' : 'FIRE';
+      }
+    }
   }
 
   showTitleScreen() {
     this.titleOverlay.classList.remove('is-hidden');
     this.summaryOverlay.classList.add('is-hidden');
     this.hudTop.classList.add('is-hidden');
-    this.trackerDock.classList.add('is-hidden');
+    this.trackerDock.classList.add('is-dock-hidden');
     this.legendChip.classList.add('is-hidden');
     this.reticle.classList.add('is-hidden');
     this.settingsPopover.classList.add('is-hidden');
+    this.touchControls?.classList.add('is-hidden');
   }
 
   showPlayingUI(mode) {
     this.titleOverlay.classList.add('is-hidden');
     this.summaryOverlay.classList.add('is-hidden');
     this.hudTop.classList.remove('is-hidden');
-    this.trackerDock.classList.remove('is-hidden');
+    this.trackerDock.classList.remove('is-dock-hidden');
     this.legendChip.classList.remove('is-hidden');
     this.reticle.classList.remove('is-hidden');
     this.hudModeLabel.textContent = mode === 'trial' ? 'SOLAR TRIAL' : 'FREE RANGE';
+    this._syncTouchControlsVisibility();
   }
 
   updateStats(stats, mode) {
@@ -259,6 +365,7 @@ export class HUDController {
   showSummary(stats) {
     this.settingsPopover.classList.add('is-hidden');
     this.reticle.classList.add('is-hidden');
+    this.touchControls?.classList.add('is-hidden');
 
     let best = 0;
     try {

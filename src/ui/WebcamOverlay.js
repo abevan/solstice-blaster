@@ -1,5 +1,6 @@
 /**
- * Renders the live 21-landmark mirrored hand skeleton onto the webcam PIP canvas
+ * Renders the live 21-landmark hand skeleton onto the webcam PIP canvas
+ * (with exact object-fit: cover aspect alignment for both portrait & landscape cameras)
  * and drives the vertical Thumb Hammer trigger gauge + status pills.
  */
 
@@ -13,12 +14,14 @@ const HAND_CONNECTIONS = [
 
 export class WebcamOverlay {
   constructor() {
+    this.video = document.getElementById('webcam-video');
     this.canvas = document.getElementById('skeleton-canvas');
     this.ctx = this.canvas.getContext('2d');
     this.pipPlaceholder = document.getElementById('pip-placeholder');
     this.pipPlaceholderText = document.getElementById('pip-placeholder-text');
     this.handSideBadge = document.getElementById('hand-side-badge');
     this.pipFrame = document.getElementById('pip-frame');
+    this.trackerDock = document.getElementById('tracker-dock');
 
     this.gaugeFill = document.getElementById('gauge-fill');
     this.gaugeDot = document.getElementById('gauge-thumb-dot');
@@ -28,24 +31,74 @@ export class WebcamOverlay {
     this.pillGesture = document.getElementById('pill-gesture');
     this.pillTrigger = document.getElementById('pill-trigger');
     this.mouseHint = document.getElementById('mouse-controls-hint');
+
+    this.mirrored = true;
+    this.isTouchDevice =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0);
   }
 
   setMode(source) {
     if (source === 'webcam') {
       this.pipPlaceholder.classList.add('is-hidden');
       this.mouseHint.classList.add('is-hidden');
+      this.trackerDock.classList.remove('is-touch-mode');
     } else {
       this.pipPlaceholder.classList.remove('is-hidden');
-      this.pipPlaceholderText.textContent = 'MOUSE DEMO MODE';
-      this.mouseHint.classList.remove('is-hidden');
+      this.pipPlaceholderText.textContent = this.isTouchDevice ? 'TOUCH MODE' : 'MOUSE DEMO';
+      this.mouseHint.classList.toggle('is-hidden', this.isTouchDevice);
+      this.trackerDock.classList.toggle('is-touch-mode', this.isTouchDevice);
     }
   }
 
-  setPipVisible(visible) {
-    this.pipFrame.classList.toggle('is-hidden', !visible);
+  setMirrored(mirrored) {
+    this.mirrored = Boolean(mirrored);
+    if (this.video) {
+      this.video.classList.toggle('is-unmirrored', !this.mirrored);
+    }
   }
 
-  update(telemetry) {
+  /**
+   * Toggle PIP visibility WITHOUT setting display:none on the active <video>,
+   * which would pause/suspend camera decoding on iOS Safari and Android Chrome.
+   */
+  setPipVisible(visible) {
+    this.pipFrame.classList.toggle('is-pip-minimized', !visible);
+    this.trackerDock.classList.toggle('is-pip-collapsed', !visible);
+  }
+
+  /**
+   * Map normalized MediaPipe landmark (0..1) into canvas coordinates matching
+   * CSS object-fit: cover on #webcam-video so portrait & landscape feeds align 1:1.
+   */
+  _projectLandmark(lmX, lmY, cw, ch) {
+    const vw = this.video?.videoWidth || cw;
+    const vh = this.video?.videoHeight || ch;
+    const videoAspect = vw / vh;
+    const boxAspect = cw / ch;
+
+    let drawW = cw;
+    let drawH = ch;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (videoAspect > boxAspect) {
+      // Video wider than box -> horizontal sides cropped
+      drawH = ch;
+      drawW = ch * videoAspect;
+      offsetX = (cw - drawW) * 0.5;
+    } else {
+      // Video taller than box -> top/bottom cropped
+      drawW = cw;
+      drawH = cw / videoAspect;
+      offsetY = (ch - drawH) * 0.5;
+    }
+
+    const sx = this.mirrored ? 1 - lmX : lmX;
+    return [offsetX + sx * drawW, offsetY + lmY * drawH];
+  }
+
+  update(telemetry, trackerInfo = null) {
     // 1. Update live Thumb Hammer Gauge
     const pct = Math.max(0, Math.min(100, telemetry.thumbLift * 100));
     this.gaugeFill.style.height = `${pct}%`;
@@ -54,35 +107,52 @@ export class WebcamOverlay {
     this.gaugeResetLine.style.bottom = `${telemetry.resetThreshold * 100}%`;
     this.gaugeFill.classList.toggle('is-fired', telemetry.triggerState === 'fired');
 
-    // 2. Hand side badge
-    this.handSideBadge.textContent = telemetry.detected
-      ? (telemetry.handedness || 'right').toUpperCase()
-      : 'NO HAND';
+    // 2. Hand side + engine badge
+    const engineTag = trackerInfo && telemetry.source === 'webcam' ? ` · ${trackerInfo.delegate}` : '';
+    if (telemetry.detected) {
+      this.handSideBadge.textContent = `${(telemetry.handedness || 'right').toUpperCase()}${engineTag}`;
+    } else {
+      this.handSideBadge.textContent = `NO HAND${engineTag}`;
+    }
 
     // 3. Status pills
     if (!telemetry.detected && telemetry.source === 'webcam') {
       this.pillGesture.textContent = 'SHOW HAND';
       this.pillGesture.className = 'status-pill pill-idle';
-      this.pillTrigger.textContent = 'WAITING…';
+      if (trackerInfo && trackerInfo.videoReady === false) {
+        this.pillTrigger.textContent = 'STARTING CAM…';
+      } else {
+        this.pillTrigger.textContent = 'HOLD IN VIEW';
+      }
       this.pillTrigger.className = 'status-pill pill-idle';
     } else if (telemetry.isBlaster) {
       this.pillGesture.textContent = 'BLASTER ARMED';
       this.pillGesture.className = 'status-pill pill-blaster';
       if (telemetry.triggerState === 'cocked') {
-        this.pillTrigger.textContent = 'DROP THUMB';
+        this.pillTrigger.textContent =
+          telemetry.source === 'mouse' && this.isTouchDevice ? 'TAP / FIRE' : 'DROP THUMB';
         this.pillTrigger.className = 'status-pill pill-cocked';
       } else {
-        this.pillTrigger.textContent = 'LIFT THUMB';
+        this.pillTrigger.textContent =
+          telemetry.source === 'mouse' && this.isTouchDevice ? 'RELEASE' : 'LIFT THUMB';
         this.pillTrigger.className = 'status-pill pill-fired';
       }
     } else {
       this.pillGesture.textContent = 'HAND MIRROR';
       this.pillGesture.className = 'status-pill pill-hand';
-      this.pillTrigger.textContent = 'FINGER GUN';
+      this.pillTrigger.textContent =
+        telemetry.source === 'mouse' && this.isTouchDevice ? 'TAP BLASTER' : 'FINGER GUN';
       this.pillTrigger.className = 'status-pill pill-idle';
     }
 
-    // 4. Draw color-coded mirrored 21-landmark skeleton on PIP canvas
+    // 4. Sync skeleton canvas size to actual rendered PIP frame box
+    const rectW = Math.round(this.pipFrame.clientWidth) || 204;
+    const rectH = Math.round(this.pipFrame.clientHeight) || 146;
+    if (rectW > 20 && rectH > 20 && (this.canvas.width !== rectW || this.canvas.height !== rectH)) {
+      this.canvas.width = rectW;
+      this.canvas.height = rectH;
+    }
+
     const ctx = this.ctx;
     const w = this.canvas.width;
     const h = this.canvas.height;
@@ -91,7 +161,7 @@ export class WebcamOverlay {
     const lm = telemetry.rawLandmarks;
     if (!lm || lm.length < 21) return;
 
-    const pt = (idx) => [(1 - lm[idx].x) * w, lm[idx].y * h];
+    const pt = (idx) => this._projectLandmark(lm[idx].x, lm[idx].y, w, h);
 
     // Draw bones
     ctx.lineCap = 'round';
@@ -109,7 +179,7 @@ export class WebcamOverlay {
         ctx.strokeStyle = '#ffd573';
         ctx.lineWidth = 3.2;
       } else {
-        ctx.strokeStyle = 'rgba(248, 240, 224, 0.72)';
+        ctx.strokeStyle = 'rgba(248, 240, 224, 0.78)';
         ctx.lineWidth = 2;
       }
 

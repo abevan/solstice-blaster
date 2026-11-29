@@ -22,8 +22,13 @@ export class TargetManager {
     this.mode = 'trial';
     this.elapsed = 0;
     this.active = false;
+    this.widthScale = 1;
 
     this._materials = this._createMaterials();
+  }
+
+  setPlayfieldWidthScale(scale) {
+    this.widthScale = Math.max(0.48, Math.min(1, scale));
   }
 
   _createMaterials() {
@@ -78,9 +83,10 @@ export class TargetManager {
     this.active = true;
 
     // Immediately present 3 welcoming sunlit medallions across the courtyard
-    this.spawnMedallion(0, -3.8, false);
-    this.spawnMedallion(1, 0.2, false);
-    this.spawnMedallion(0, 4.0, true);
+    const s = this.widthScale;
+    this.spawnMedallion(0, -3.8 * s, false);
+    this.spawnMedallion(1, 0.2 * s, false);
+    this.spawnMedallion(0, 4.0 * s, true);
   }
 
   stopSession() {
@@ -99,8 +105,9 @@ export class TargetManager {
   spawnShowcaseTargets() {
     this.clearAll();
     this.active = false;
-    this.spawnMedallion(0, -3.6, false, 999);
-    this.spawnMedallion(1, 3.8, true, 999);
+    const s = this.widthScale;
+    this.spawnMedallion(0, -3.6 * s, false, 999);
+    this.spawnMedallion(1, 3.8 * s, true, 999);
     this.spawnGlider(999);
   }
 
@@ -139,7 +146,7 @@ export class TargetManager {
     const idx = laneIdx !== null ? laneIdx : Math.floor(Math.random() * lanes.length);
     const lane = lanes[idx];
 
-    const x = xOverride !== null ? xOverride : (Math.random() * 2 - 1) * lane.maxX;
+    const x = xOverride !== null ? xOverride : (Math.random() * 2 - 1) * lane.maxX * this.widthScale;
     const isSliding = sliding !== null ? sliding : Math.random() < 0.42;
 
     const { group } = this._createDiscAssembly(lane.radius, this._materials.discFace, '#a84423');
@@ -171,7 +178,7 @@ export class TargetManager {
       hiddenY: lane.baseY - 0.85,
       z: lane.z,
       isSliding,
-      slideAmp: isSliding ? 1.8 + Math.random() * 2.1 : 0,
+      slideAmp: isSliding ? (1.8 + Math.random() * 2.1) * this.widthScale : 0,
       slideSpeed: (Math.random() > 0.5 ? 1 : -1) * (0.95 + Math.random() * 0.8),
       phase: Math.random() * Math.PI * 2,
       age: 0,
@@ -202,7 +209,8 @@ export class TargetManager {
     }
 
     const fromLeft = Math.random() > 0.5;
-    const startX = fromLeft ? -11.2 : 11.2;
+    const span = 11.2 * Math.max(0.62, this.widthScale);
+    const startX = fromLeft ? -span : span;
     const dir = fromLeft ? 1 : -1;
     const baseY = 4.4 + Math.random() * 2.2;
 
@@ -222,7 +230,7 @@ export class TargetManager {
       color: '#2b5580',
       startX,
       dir,
-      speed: 3.1 + Math.random() * 1.4,
+      speed: (3.1 + Math.random() * 1.4) * Math.max(0.68, this.widthScale),
       baseY,
       arcAmp: 0.85 + Math.random() * 0.7,
       z,
@@ -238,7 +246,7 @@ export class TargetManager {
 
   spawnSolarPrism() {
     const z = -18 - Math.random() * 10;
-    const x = (Math.random() * 2 - 1) * 6.8;
+    const x = (Math.random() * 2 - 1) * 6.8 * this.widthScale;
     const y = 3.8 + Math.random() * 2.4;
     const radius = 0.92;
 
@@ -289,7 +297,7 @@ export class TargetManager {
       { z: -19.5, baseY: 1.65, maxX: 7.2, radius: 0.85 },
     ];
     const lane = lanes[Math.floor(Math.random() * lanes.length)];
-    const x = (Math.random() * 2 - 1) * lane.maxX;
+    const x = (Math.random() * 2 - 1) * lane.maxX * this.widthScale;
 
     const { group } = this._createDiscAssembly(lane.radius, this._materials.decoyFace, '#1d2026');
     const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.0, 10), this._materials.obsidian);
@@ -335,7 +343,7 @@ export class TargetManager {
     const cid = this.cascadeGroupId;
     this.activeCascadeCounts.set(cid, 3);
     const laneIdx = Math.random() > 0.5 ? 0 : 1;
-    const spacing = laneIdx === 0 ? 3.5 : 4.6;
+    const spacing = (laneIdx === 0 ? 3.5 : 4.6) * this.widthScale;
     for (const offset of [-spacing, 0, spacing]) {
       this.spawnMedallion(laneIdx, offset, false, 6.4, cid);
     }

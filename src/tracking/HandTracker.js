@@ -1,21 +1,57 @@
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 
 /**
- * Wraps MediaPipe HandLandmarker (loaded 100% locally from /mediapipe/)
- * and webcam video capture.
+ * Wraps MediaPipe HandLandmarker (loaded 100% locally from ./mediapipe/)
+ * and webcam video capture with mobile-safe playback, orientation-normalized
+ * canvas capture, strict monotonic timestamps, and reliable CPU/GPU handling.
  */
 export class HandTracker {
   constructor(videoElement) {
     this.video = videoElement;
     this.landmarker = null;
+    this.vision = null;
     this.stream = null;
     this.isReady = false;
     this.isStreaming = false;
-    this.lastVideoTime = -1;
+    this.facingMode = 'user'; // 'user' (front/selfie) | 'environment' (rear)
+    this.delegate = 'CPU';
+    this.preferredDelegate = 'CPU'; // Default CPU (XNNPACK SIMD): zero WebGL2 clash with Three.js & works reliably on mobile/Safari/desktop
     this.lastResult = null;
-    this.delegate = 'GPU';
+    this.lastError = null;
+    this.framesProcessed = 0;
+    this.detectErrors = 0;
+    this._lastTimestampMs = 0;
+    this._lastDetectMs = 0;
+    this._lastInferMs = 0;
+    this._videoFrameSeq = 0;
+    this._lastProcessedSeq = -1;
+    this._lastVideoTime = -1;
+    this._vfcHandle = null;
+    this._switchingDelegate = false;
+
+    // Offscreen 2D canvas normalizes mobile EXIF/portrait camera rotation,
+    // prevents WebGL video-texture upload failures, and keeps inference fast.
+    this._captureCanvas = document.createElement('canvas');
+    this._captureCtx = this._captureCanvas.getContext('2d', {
+      willReadFrequently: false,
+      alpha: false,
+    });
+
     // Optional synthetic landmark provider for automated tests / demo harnesses
     this.syntheticProvider = null;
+
+    this._ensureVideoAttrs();
+  }
+
+  get isMirrored() {
+    return this.facingMode === 'user';
+  }
+
+  _isMobileDevice() {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isTouchMac = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || isTouchMac;
   }
 
   _isSoftwareWebGL() {
@@ -33,104 +69,289 @@ export class HandTracker {
     }
   }
 
-  async initModel(onStatus) {
-    if (this.isReady && this.landmarker) return;
+  _ensureVideoAttrs() {
+    if (!this.video) return;
+    this.video.playsInline = true;
+    this.video.muted = true;
+    this.video.autoplay = true;
+    this.video.setAttribute('playsinline', '');
+    this.video.setAttribute('webkit-playsinline', '');
+    this.video.setAttribute('muted', '');
+  }
+
+  _startVideoFrameLoop() {
+    this._stopVideoFrameLoop();
+    if (!this.video || typeof this.video.requestVideoFrameCallback !== 'function') return;
+    const onFrame = () => {
+      this._videoFrameSeq += 1;
+      if (this.isStreaming) {
+        this._vfcHandle = this.video.requestVideoFrameCallback(onFrame);
+      }
+    };
+    this._vfcHandle = this.video.requestVideoFrameCallback(onFrame);
+  }
+
+  _stopVideoFrameLoop() {
+    if (
+      this._vfcHandle !== null &&
+      this.video &&
+      typeof this.video.cancelVideoFrameCallback === 'function'
+    ) {
+      try {
+        this.video.cancelVideoFrameCallback(this._vfcHandle);
+      } catch {
+        // Ignore if video already detached
+      }
+    }
+    this._vfcHandle = null;
+  }
+
+  async _createLandmarker(delegate) {
+    const modelAssetPath = new URL('./mediapipe/hand_landmarker.task', window.location.href).href;
+    return HandLandmarker.createFromOptions(this.vision, {
+      baseOptions: {
+        modelAssetPath,
+        delegate,
+      },
+      runningMode: 'VIDEO',
+      numHands: 2,
+      minHandDetectionConfidence: 0.25,
+      minHandPresenceConfidence: 0.25,
+      minTrackingConfidence: 0.25,
+    });
+  }
+
+  async initModel(onStatus, requestedDelegate = null) {
+    const targetDelegate = requestedDelegate || this.preferredDelegate;
+    if (this.isReady && this.landmarker && this.delegate === targetDelegate) return;
 
     const wasmBase = new URL('./mediapipe/wasm', window.location.href).href;
-    const modelAssetPath = new URL('./mediapipe/hand_landmarker.task', window.location.href).href;
 
-    onStatus?.('Loading local WebAssembly vision runtime…');
-    const vision = await FilesetResolver.forVisionTasks(wasmBase);
-    const preferCpu = this._isSoftwareWebGL();
+    if (!this.vision) {
+      onStatus?.('Loading local WebAssembly vision runtime…');
+      this.vision = await FilesetResolver.forVisionTasks(wasmBase);
+    }
 
-    const createWith = (delegate) =>
-      HandLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath,
-          delegate,
-        },
-        runningMode: 'VIDEO',
-        numHands: 1,
-        minHandDetectionConfidence: 0.55,
-        minHandPresenceConfidence: 0.55,
-        minTrackingConfidence: 0.5,
-      });
+    if (this.landmarker) {
+      try {
+        this.landmarker.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.landmarker = null;
+    }
 
-    if (preferCpu) {
-      onStatus?.('Initializing 3D hand landmark model (CPU)…');
-      this.landmarker = await createWith('CPU');
+    const useCpuOnly = targetDelegate === 'CPU' || this._isSoftwareWebGL();
+    if (useCpuOnly) {
+      onStatus?.('Initializing hand tracker (CPU)…');
+      this.landmarker = await this._createLandmarker('CPU');
       this.delegate = 'CPU';
     } else {
-      // Prefer GPU delegate for 60fps real-time hand tracking, with automatic CPU fallback
       try {
-        onStatus?.('Initializing 3D hand landmark model (GPU)…');
-        this.landmarker = await createWith('GPU');
+        onStatus?.('Initializing hand tracker (GPU)…');
+        this.landmarker = await this._createLandmarker('GPU');
         this.delegate = 'GPU';
       } catch (gpuErr) {
         console.warn('GPU delegate unavailable, falling back to CPU delegate:', gpuErr);
-        onStatus?.('Initializing 3D hand landmark model (CPU)…');
-        this.landmarker = await createWith('CPU');
+        onStatus?.('Switching hand tracker to CPU…');
+        this.landmarker = await this._createLandmarker('CPU');
         this.delegate = 'CPU';
       }
     }
 
+    this.detectErrors = 0;
+    this.lastError = null;
     this.isReady = true;
   }
 
-  async startCamera(onStatus) {
+  async setDelegate(delegate, onStatus) {
+    const next = delegate === 'GPU' ? 'GPU' : 'CPU';
+    this.preferredDelegate = next;
+    if (!this.isReady && !this.vision) return;
+    this._switchingDelegate = true;
+    try {
+      this.isReady = false;
+      await this.initModel(onStatus, next);
+    } finally {
+      this._switchingDelegate = false;
+    }
+  }
+
+  async startCamera(onStatus, facingMode = this.facingMode) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Webcam access is not available in this browser context.');
+      throw new Error('Camera access requires HTTPS and a supported browser.');
     }
 
-    onStatus?.('Requesting webcam permission…');
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: 'user',
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-        frameRate: { ideal: 30, max: 60 },
+    this.stopCamera();
+    this.facingMode = facingMode === 'environment' ? 'environment' : 'user';
+    this._ensureVideoAttrs();
+
+    onStatus?.('Requesting camera permission…');
+
+    const isMobile = this._isMobileDevice();
+    const constraintCandidates = [
+      {
+        video: {
+          facingMode: { ideal: this.facingMode },
+          width: { ideal: isMobile ? 480 : 640 },
+          height: { ideal: isMobile ? 640 : 480 },
+          frameRate: { ideal: 30, max: 60 },
+        },
+        audio: false,
       },
-      audio: false,
-    });
+      {
+        video: {
+          facingMode: this.facingMode,
+        },
+        audio: false,
+      },
+      {
+        video: true,
+        audio: false,
+      },
+    ];
+
+    let lastErr = null;
+    for (const constraints of constraintCandidates) {
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+          throw err;
+        }
+      }
+    }
+
+    if (!this.stream) {
+      throw lastErr || new Error('Could not open camera stream.');
+    }
+
+    // Detect actual facing mode if browser reports it
+    const track = this.stream.getVideoTracks()[0];
+    if (track && typeof track.getSettings === 'function') {
+      const settings = track.getSettings();
+      if (settings.facingMode === 'environment' || settings.facingMode === 'user') {
+        this.facingMode = settings.facingMode;
+      }
+    }
 
     this.video.srcObject = this.stream;
+
+    // Kick play immediately inside user gesture chain (critical for iOS Safari)
+    const playPromise = this.video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {});
+    }
+
+    // Wait until video dimensions & first frame are available (with safe timeout)
     await new Promise((resolve, reject) => {
-      const onLoaded = () => {
-        cleanup();
+      if (this.video.readyState >= 2 && this.video.videoWidth > 0) {
         resolve();
-      };
-      const onError = (err) => {
-        cleanup();
-        reject(err);
-      };
-      const cleanup = () => {
-        this.video.removeEventListener('loadeddata', onLoaded);
+        return;
+      }
+
+      let settled = false;
+      const done = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        this.video.removeEventListener('loadedmetadata', onReady);
+        this.video.removeEventListener('loadeddata', onReady);
+        this.video.removeEventListener('canplay', onReady);
         this.video.removeEventListener('error', onError);
+        fn(arg);
       };
-      this.video.addEventListener('loadeddata', onLoaded);
+
+      const onReady = () => {
+        if (this.video.videoWidth > 0 || this.video.readyState >= 2) {
+          done(resolve);
+        }
+      };
+      const onError = (err) => done(reject, err);
+      const timeoutId = setTimeout(() => done(resolve), 3500);
+
+      this.video.addEventListener('loadedmetadata', onReady);
+      this.video.addEventListener('loadeddata', onReady);
+      this.video.addEventListener('canplay', onReady);
       this.video.addEventListener('error', onError);
     });
 
-    await this.video.play();
+    try {
+      await this.video.play();
+    } catch {
+      // May already be playing or will retry via ensurePlaying()
+    }
+
     this.isStreaming = true;
-    this.lastVideoTime = -1;
+    this._lastVideoTime = -1;
+    this._videoFrameSeq = 0;
+    this._lastProcessedSeq = -1;
+    this.framesProcessed = 0;
+    this._startVideoFrameLoop();
+  }
+
+  async switchCamera(onStatus) {
+    const nextFacing = this.facingMode === 'user' ? 'environment' : 'user';
+    await this.startCamera(onStatus, nextFacing);
+    return this.facingMode;
+  }
+
+  ensurePlaying() {
+    if (!this.isStreaming || !this.video || !this.stream) return;
+    if (this.video.paused) {
+      const p = this.video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    }
   }
 
   stopCamera() {
+    this._stopVideoFrameLoop();
     if (this.stream) {
       for (const track of this.stream.getTracks()) {
         track.stop();
       }
       this.stream = null;
     }
-    this.video.srcObject = null;
+    if (this.video) {
+      this.video.srcObject = null;
+    }
     this.isStreaming = false;
     this.lastResult = null;
+    this._lastVideoTime = -1;
+    this._videoFrameSeq = 0;
+    this._lastProcessedSeq = -1;
   }
 
   /**
-   * Detect hand landmarks on the current video frame (deduplicated per video timestamp,
-   * with adaptive throttling so slower devices never starve 3D frame rendering).
+   * Draw current camera frame into a lightweight, orientation-correct canvas
+   * so MediaPipe gets consistent upright pixels across mobile & desktop browsers.
+   */
+  _captureVideoFrame() {
+    const vw = this.video.videoWidth;
+    const vh = this.video.videoHeight;
+    if (!vw || !vh) return null;
+
+    const maxDim = this._isMobileDevice() ? 352 : 416;
+    const scale = Math.min(1, maxDim / Math.max(vw, vh));
+    const cw = Math.max(64, Math.round(vw * scale));
+    const ch = Math.max(64, Math.round(vh * scale));
+
+    if (this._captureCanvas.width !== cw || this._captureCanvas.height !== ch) {
+      this._captureCanvas.width = cw;
+      this._captureCanvas.height = ch;
+    }
+
+    this._captureCtx.drawImage(this.video, 0, 0, cw, ch);
+    return this._captureCanvas;
+  }
+
+  /**
+   * Detect hand landmarks on the current video frame with adaptive throttling,
+   * strict monotonic integer timestamps, and automatic GPU->CPU recovery.
    */
   detect(nowMs) {
     if (this.syntheticProvider) {
@@ -138,31 +359,68 @@ export class HandTracker {
       return this.lastResult;
     }
 
-    if (!this.isReady || !this.isStreaming || !this.landmarker) {
+    if (!this.isReady || !this.isStreaming || !this.landmarker || this._switchingDelegate) {
       return null;
     }
 
-    if (this.video.readyState < 2 || this.video.videoWidth === 0) {
+    if (this.video.paused) {
+      this.ensurePlaying();
+    }
+
+    if (this.video.readyState < 2 || this.video.videoWidth === 0 || this.video.videoHeight === 0) {
       return this.lastResult;
     }
 
-    const minGap = this._lastInferMs > 28 ? Math.min(120, this._lastInferMs * 1.4) : 16;
-    if (this._lastDetectMs && nowMs - this._lastDetectMs < minGap) {
+    const isMobile = this._isMobileDevice();
+    const baseGap = isMobile ? 33 : 20;
+    const minGap = this._lastInferMs > 25 ? Math.min(130, this._lastInferMs * 1.35) : baseGap;
+    const elapsedSinceDetect = nowMs - this._lastDetectMs;
+    if (this._lastDetectMs && elapsedSinceDetect < minGap) {
       return this.lastResult;
     }
 
+    // Determine whether a fresh video frame is ready without ever locking up
+    // on mobile Safari where video.currentTime on MediaStreams can stall at 0.
+    const hasVfc = this._videoFrameSeq > 0;
     const videoTime = this.video.currentTime;
-    if (videoTime !== this.lastVideoTime) {
-      this.lastVideoTime = videoTime;
-      this._lastDetectMs = nowMs;
-      const t0 = performance.now();
-      try {
-        this.lastResult = this.landmarker.detectForVideo(this.video, nowMs);
-      } catch (err) {
-        console.warn('Hand detection frame error:', err);
-      }
-      this._lastInferMs = performance.now() - t0;
+    const isFreshFrame = hasVfc
+      ? this._videoFrameSeq !== this._lastProcessedSeq
+      : videoTime !== this._lastVideoTime || elapsedSinceDetect >= Math.max(55, minGap);
+
+    if (!isFreshFrame) {
+      return this.lastResult;
     }
+
+    const frameCanvas = this._captureVideoFrame();
+    if (!frameCanvas) {
+      return this.lastResult;
+    }
+
+    this._lastProcessedSeq = this._videoFrameSeq;
+    this._lastVideoTime = videoTime;
+    this._lastDetectMs = nowMs;
+
+    const ts = Math.max(this._lastTimestampMs + 1, Math.round(performance.now()));
+    this._lastTimestampMs = ts;
+
+    const t0 = performance.now();
+    try {
+      this.lastResult = this.landmarker.detectForVideo(frameCanvas, ts);
+      this.framesProcessed += 1;
+      this.detectErrors = 0;
+      this.lastError = null;
+    } catch (err) {
+      this.detectErrors += 1;
+      this.lastError = err?.message || String(err);
+      console.warn('Hand detection frame error:', err);
+
+      // Auto-recover if GPU delegate throws during inference
+      if (this.delegate === 'GPU' && this.detectErrors >= 2 && !this._switchingDelegate) {
+        console.warn('Falling back to CPU delegate after GPU inference error.');
+        this.setDelegate('CPU').catch(() => {});
+      }
+    }
+    this._lastInferMs = performance.now() - t0;
 
     return this.lastResult;
   }

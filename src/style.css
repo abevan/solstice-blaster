@@ -50,11 +50,14 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   font-family: var(--font-display);
   color: var(--ink-900);
   background: #d8c2a3;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .mono {
@@ -72,7 +75,9 @@ body {
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+  touch-action: none;
 }
 
 #game-canvas {
@@ -80,6 +85,7 @@ body {
   width: 100%;
   height: 100%;
   cursor: crosshair;
+  touch-action: none;
 }
 
 /* ---------- Floating Score Popups ---------- */
@@ -510,6 +516,19 @@ body {
   cursor: pointer;
 }
 
+.setting-select {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 252, 246, 0.92);
+  color: var(--ink-900);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .setting-toggle-row {
   display: flex;
   align-items: center;
@@ -543,8 +562,8 @@ body {
 
 .tracker-dock {
   position: absolute;
-  left: 18px;
-  bottom: 18px;
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   padding: 10px;
   border-radius: var(--radius-md);
   background: var(--glass-bg);
@@ -557,6 +576,19 @@ body {
   flex-direction: column;
   gap: 8px;
   width: 266px;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+/* Hide visually without display:none so mobile browsers keep decoding live camera video */
+.tracker-dock.is-dock-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(10px);
+}
+
+.tracker-dock.is-pip-collapsed {
+  width: auto;
+  min-width: 148px;
 }
 
 .tracker-visual-row {
@@ -576,6 +608,15 @@ body {
   flex-shrink: 0;
 }
 
+.pip-frame.is-pip-minimized {
+  position: absolute;
+  width: 2px !important;
+  height: 2px !important;
+  opacity: 0.001;
+  pointer-events: none;
+  border: none;
+}
+
 #webcam-video {
   position: absolute;
   inset: 0;
@@ -584,6 +625,10 @@ body {
   object-fit: cover;
   transform: scaleX(-1);
   opacity: 0.88;
+}
+
+#webcam-video.is-unmirrored {
+  transform: scaleX(1);
 }
 
 #skeleton-canvas {
@@ -811,9 +856,13 @@ body {
   position: absolute;
   inset: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 20px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px))
+    calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
   background: radial-gradient(circle at 50% 40%, rgba(24, 35, 45, 0.24), rgba(18, 28, 38, 0.56));
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
@@ -823,6 +872,7 @@ body {
 .modal-card {
   width: 100%;
   max-width: 670px;
+  margin: auto 0;
   padding: 28px 30px 24px;
   border-radius: var(--radius-lg);
   background: var(--glass-bg-strong);
@@ -1132,34 +1182,485 @@ body {
   color: var(--ink-900);
 }
 
-/* ---------- Responsive Tweaks ---------- */
+/* ---------- Mobile Touch Action Pad ---------- */
+
+.touch-controls {
+  position: absolute;
+  right: calc(14px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  z-index: 24;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.touch-morph-btn,
+.touch-fire-btn {
+  pointer-events: auto;
+  touch-action: none;
+  border: none;
+  cursor: pointer;
+  font-family: var(--font-display);
+  transition: transform 0.1s ease, box-shadow 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.touch-morph-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 82px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1.5px solid var(--border-strong);
+  box-shadow: var(--shadow-soft);
+  color: var(--ink-900);
+}
+
+.touch-morph-btn.is-blaster {
+  border-color: var(--brass-500);
+  background: rgba(250, 242, 224, 0.94);
+}
+
+.touch-morph-btn:active {
+  transform: scale(0.94);
+}
+
+.touch-morph-kicker {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--ink-500);
+}
+
+.touch-morph-label {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--cobalt-800);
+}
+
+.touch-morph-btn.is-blaster .touch-morph-label {
+  color: var(--brass-600);
+}
+
+.touch-fire-btn {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  background: radial-gradient(circle at 35% 30%, #2d5984 0%, #173049 100%);
+  border: 2.5px solid var(--brass-300);
+  box-shadow: 0 10px 26px rgba(17, 29, 43, 0.38), inset 0 1px 0 rgba(255, 240, 200, 0.35);
+  color: #fdf5e4;
+}
+
+.touch-fire-ring {
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(240, 200, 120, 0.55);
+  pointer-events: none;
+}
+
+.touch-fire-label {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.05;
+}
+
+.touch-fire-sub {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--brass-300);
+}
+
+.touch-fire-btn.is-pressed {
+  transform: scale(0.91);
+  box-shadow: 0 4px 14px rgba(17, 29, 43, 0.35);
+}
+
+.touch-fire-btn.is-fired {
+  background: radial-gradient(circle at 35% 30%, #d45d34 0%, #983618 100%);
+  border-color: #ffbe85;
+}
+
+.touch-fire-btn.is-disabled {
+  opacity: 0.52;
+  filter: grayscale(0.35);
+}
+
+/* ---------- Responsive Mobile Portrait & Compact Screens ---------- */
 
 @media (max-width: 720px) {
+  .modal-card {
+    padding: 18px 16px 16px;
+    gap: 13px;
+    border-radius: 16px;
+  }
+
+  .brand-kicker {
+    font-size: 9.5px;
+    letter-spacing: 0.13em;
+  }
+
+  .brand-header h1 {
+    font-size: 32px;
+  }
+
+  .brand-subtitle {
+    font-size: 12.5px;
+    line-height: 1.4;
+    margin-top: 2px;
+  }
+
+  /* Compact 3-column visual strip so the full title modal fits comfortably on mobile */
   .gesture-steps {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
   }
+
+  .gesture-step {
+    padding: 9px 6px;
+    gap: 4px;
+    border-radius: 11px;
+  }
+
+  .gesture-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+  }
+
+  .gesture-icon svg {
+    width: 26px;
+    height: 26px;
+  }
+
+  .gesture-step h3 {
+    font-size: 11px;
+    line-height: 1.15;
+  }
+
+  .gesture-step p {
+    font-size: 10px;
+    line-height: 1.28;
+  }
+
   .mode-selector {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
+
+  .mode-btn {
+    padding: 9px 10px;
+    border-radius: 10px;
+  }
+
+  .mode-title {
+    font-size: 13px;
+  }
+
+  .mode-meta {
+    font-size: 10px;
+    line-height: 1.25;
+  }
+
+  .cta-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost {
+    width: 100%;
+    height: 46px;
+    font-size: 14px;
+    padding: 0 16px;
+  }
+
+  .privacy-note {
+    font-size: 10.5px;
+    line-height: 1.35;
+  }
+
+  /* Sleek mobile top HUD respecting notch safe areas */
   .hud-top {
-    flex-wrap: wrap;
-    top: 10px;
-    left: 10px;
-    right: 10px;
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto auto;
+    gap: 6px;
+    align-items: center;
   }
-  .hud-stat-compact {
+
+  .hud-score-panel {
+    grid-column: 1;
+    grid-row: 1;
+    padding: 6px 10px;
+    gap: 9px;
+    border-radius: 11px;
+  }
+
+  .hud-timer-panel {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    padding: 5px 12px 6px;
+    border-radius: 11px;
+  }
+
+  .hud-controls-panel {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: end;
+    padding: 3px 5px;
+    gap: 2px;
+    border-radius: 10px;
+  }
+
+  .hud-label {
+    font-size: 8.5px;
+  }
+
+  .hud-value {
+    font-size: 16px;
+  }
+
+  .hud-divider {
+    height: 22px;
+  }
+
+  .hud-timer {
+    font-size: 19px;
+  }
+
+  .icon-btn {
+    height: 32px;
+    padding: 0 8px;
+    font-size: 11px;
+    border-radius: 7px;
+  }
+
+  .hud-stat-compact,
+  .hud-score-panel .hud-divider:last-of-type {
     display: none;
   }
+
   .legend-chip {
     display: none;
   }
-  .tracker-dock {
-    left: 10px;
-    bottom: 10px;
-    width: 224px;
+
+  .banner-toast {
+    top: calc(108px + env(safe-area-inset-top, 0px));
+    max-width: calc(100vw - 24px);
+    padding: 6px 13px;
+    font-size: 11px;
+    text-align: center;
+    line-height: 1.3;
   }
+
+  .settings-popover {
+    top: calc(104px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    width: auto;
+    max-height: calc(100dvh - 130px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    padding: 14px 15px;
+    gap: 11px;
+  }
+
+  /* Compact bottom-left PIP & thumb gauge sized cleanly for portrait phones */
+  .tracker-dock {
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    padding: 7px;
+    gap: 6px;
+    width: 156px;
+    border-radius: 12px;
+  }
+
+  .tracker-visual-row {
+    gap: 6px;
+  }
+
   .pip-frame {
-    width: 162px;
-    height: 118px;
+    width: 108px;
+    height: 132px;
+    border-radius: 8px;
+  }
+
+  .tracker-dock.is-touch-mode {
+    width: 132px;
+  }
+
+  .tracker-dock.is-touch-mode .pip-frame {
+    width: 84px;
+    height: 82px;
+  }
+
+  .hammer-gauge {
+    width: 24px;
+  }
+
+  .gauge-cap {
+    font-size: 7.5px;
+  }
+
+  .gauge-bar {
+    width: 10px;
+  }
+
+  .gauge-thumb-dot {
+    width: 12px;
+    height: 12px;
+  }
+
+  .telemetry-pills {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .status-pill {
+    width: 100%;
+    font-size: 8.5px;
+    padding: 3px 5px;
+  }
+
+  .hand-side-badge {
+    font-size: 8px;
+    padding: 2px 5px;
+  }
+
+  .summary-rank {
+    font-size: 22px;
+  }
+
+  .summary-score-value {
+    font-size: 38px;
   }
 }
+
+/* ---------- Mobile Landscape Optimization ---------- */
+
+@media (max-height: 520px) and (min-width: 520px) {
+  .modal-card {
+    max-width: 620px;
+    padding: 14px 18px;
+    gap: 10px;
+  }
+
+  .brand-header h1 {
+    font-size: 28px;
+  }
+
+  .brand-subtitle {
+    font-size: 12px;
+  }
+
+  .gesture-steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .gesture-step {
+    padding: 8px;
+    gap: 4px;
+  }
+
+  .gesture-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .gesture-icon svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .hud-top {
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    display: flex;
+    flex-wrap: nowrap;
+  }
+
+  .hud-score-panel {
+    padding: 5px 10px;
+    gap: 10px;
+  }
+
+  .hud-timer-panel {
+    min-width: 118px;
+    padding: 4px 12px 6px;
+  }
+
+  .hud-value {
+    font-size: 16px;
+  }
+
+  .hud-timer {
+    font-size: 19px;
+  }
+
+  .icon-btn {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .tracker-dock {
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    padding: 6px;
+    width: 196px;
+    gap: 5px;
+  }
+
+  .pip-frame {
+    width: 146px;
+    height: 84px;
+  }
+
+  .status-pill {
+    font-size: 8.5px;
+    padding: 3px 4px;
+  }
+
+  .touch-fire-btn {
+    width: 72px;
+    height: 72px;
+  }
+
+  .legend-chip {
+    display: none;
+  }
+
+  .banner-toast {
+    top: 56px;
+    font-size: 11px;
+    padding: 5px 12px;
+  }
+}
+

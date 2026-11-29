@@ -5,25 +5,34 @@ function clamp(v, min, max) {
 }
 
 /**
- * Full-featured Mouse + Keyboard fallback controller that outputs the exact same
- * HandTelemetry interface as GestureRecognizer.
+ * Full-featured Mouse + Keyboard + Native Mobile Touch controller
+ * outputting the exact same HandTelemetry interface as GestureRecognizer.
  *
- * Controls:
+ * Desktop Controls:
  * - Move mouse: Aim & tilt 3D wrist smoothly
  * - Right-Click or F: Toggle between Open Hand Mirror and Finger-Gun Blaster
  * - Press & Hold Left-Click or Space: Lower thumb hammer (fires ONCE)
  * - Release Left-Click or Space: Lift thumb hammer back up to reset
  * - Mouse Wheel: Roll wrist angle
+ *
+ * Mobile Touch Controls:
+ * - Drag on gallery: Smoothly glide aim reticle & 3D blaster
+ * - Quick tap on a target: Snap aim & fire a crisp single-action shot
+ * - Bottom-right FIRE button: Hold to drop thumb & fire once, release to re-cock (works multi-touch while dragging!)
+ * - Bottom-right BLASTER / HAND button: Morph between Solar Blaster and Open Hand
  */
 export class MouseFallbackInput {
   constructor(domElement) {
     this.dom = domElement;
     this.active = false;
+    this.isPortrait = false;
     this.aimNdc = { x: 0, y: 0.05 };
     this.targetAim = { x: 0, y: 0.05 };
     this.wristRoll = 0;
-    this.isBlaster = true; // Start in finger-gun so demo mode is immediately intuitive; press F / Right-Click to inspect open hand
+    this.isBlaster = true;
     this.thumbPressed = false;
+    this.externalThumbPressed = false;
+    this._tapPulseTimer = 0;
     this.thumbLift = 0.85;
     this.triggerState = 'cocked';
     this.fireThreshold = 0.40;
@@ -31,18 +40,29 @@ export class MouseFallbackInput {
     this.fingerAnim = { index: 0, middle: 1, ring: 1, pinky: 1 };
     this.waveTime = 0;
 
+    // Multi-touch state for canvas dragging vs quick-tap shooting
+    this._touchId = null;
+    this._touchStartX = 0;
+    this._touchStartY = 0;
+    this._touchStartTime = 0;
+    this._touchMovedDist = 0;
+
     this._euler = new THREE.Euler();
     this._quat = new THREE.Quaternion();
-    this._baseQuat = new THREE.Quaternion();
-    this._pos = new THREE.Vector3(0.26, -0.20, -0.58);
+    this._pos = new THREE.Vector3(0.24, -0.20, -0.58);
 
     this._onPointerMove = this._onPointerMove.bind(this);
     this._onPointerDown = this._onPointerDown.bind(this);
     this._onPointerUp = this._onPointerUp.bind(this);
+    this._onPointerCancel = this._onPointerCancel.bind(this);
     this._onContextMenu = this._onContextMenu.bind(this);
     this._onKeyDown = this._onKeyDown.bind(this);
     this._onKeyUp = this._onKeyUp.bind(this);
     this._onWheel = this._onWheel.bind(this);
+  }
+
+  setPortrait(isPortrait) {
+    this.isPortrait = Boolean(isPortrait);
   }
 
   enable() {
@@ -50,11 +70,15 @@ export class MouseFallbackInput {
     this.active = true;
     this.isBlaster = true;
     this.thumbPressed = false;
+    this.externalThumbPressed = false;
+    this._tapPulseTimer = 0;
+    this._touchId = null;
     this.thumbLift = 0.86;
     this.triggerState = 'cocked';
     window.addEventListener('pointermove', this._onPointerMove);
     this.dom.addEventListener('pointerdown', this._onPointerDown);
     window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onPointerCancel);
     this.dom.addEventListener('contextmenu', this._onContextMenu);
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
@@ -65,9 +89,13 @@ export class MouseFallbackInput {
     if (!this.active) return;
     this.active = false;
     this.thumbPressed = false;
+    this.externalThumbPressed = false;
+    this._tapPulseTimer = 0;
+    this._touchId = null;
     window.removeEventListener('pointermove', this._onPointerMove);
     this.dom.removeEventListener('pointerdown', this._onPointerDown);
     window.removeEventListener('pointerup', this._onPointerUp);
+    window.removeEventListener('pointercancel', this._onPointerCancel);
     this.dom.removeEventListener('contextmenu', this._onContextMenu);
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
@@ -81,27 +109,79 @@ export class MouseFallbackInput {
     }
   }
 
-  _onPointerMove(e) {
+  setThumbPressed(pressed) {
+    this.externalThumbPressed = Boolean(pressed);
+  }
+
+  _updateAimFromClient(clientX, clientY, snapImmediate = false) {
     const rect = this.dom.getBoundingClientRect();
-    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+    if (!rect.width || !rect.height) return;
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
     this.targetAim.x = clamp(nx, -0.95, 0.95);
     this.targetAim.y = clamp(ny, -0.85, 0.88);
+    if (snapImmediate) {
+      this.aimNdc.x = this.targetAim.x;
+      this.aimNdc.y = this.targetAim.y;
+    }
+  }
+
+  _onPointerMove(e) {
+    if (e.pointerType === 'touch') {
+      if (this._touchId !== e.pointerId) return;
+      const dist = Math.hypot(e.clientX - this._touchStartX, e.clientY - this._touchStartY);
+      this._touchMovedDist = Math.max(this._touchMovedDist, dist);
+      this._updateAimFromClient(e.clientX, e.clientY, false);
+      return;
+    }
+    this._updateAimFromClient(e.clientX, e.clientY, false);
   }
 
   _onPointerDown(e) {
+    if (e.pointerType === 'touch') {
+      if (this._touchId === null) {
+        this._touchId = e.pointerId;
+        this._touchStartX = e.clientX;
+        this._touchStartY = e.clientY;
+        this._touchStartTime = performance.now();
+        this._touchMovedDist = 0;
+        this._updateAimFromClient(e.clientX, e.clientY, false);
+      }
+      return;
+    }
+
     if (e.button === 2) {
       this.toggleBlaster();
       return;
     }
     if (e.button === 0) {
+      this._updateAimFromClient(e.clientX, e.clientY, false);
       this.thumbPressed = true;
     }
   }
 
   _onPointerUp(e) {
+    if (e.pointerType === 'touch') {
+      if (this._touchId === e.pointerId) {
+        const dtMs = performance.now() - this._touchStartTime;
+        // Quick tap directly on gallery -> snap aim to tap point & pulse thumb hammer!
+        if (this._touchMovedDist < 18 && dtMs < 280 && this.isBlaster) {
+          this._updateAimFromClient(e.clientX, e.clientY, true);
+          this._tapPulseTimer = 0.14;
+        }
+        this._touchId = null;
+      }
+      return;
+    }
+
     if (e.button === 0) {
       this.thumbPressed = false;
+    }
+  }
+
+  _onPointerCancel(e) {
+    if (this._touchId === e.pointerId) {
+      this._touchId = null;
     }
   }
 
@@ -134,17 +214,23 @@ export class MouseFallbackInput {
     if (!this.isBlaster) {
       this.triggerState = 'cocked';
     }
+    return this.isBlaster;
   }
 
   update(nowSec, dt) {
-    const lerp = 1 - Math.exp(-16 * clamp(dt, 0.001, 0.08));
+    const safeDt = clamp(dt, 0.001, 0.08);
+    const lerp = 1 - Math.exp(-18 * safeDt);
     this.aimNdc.x += (this.targetAim.x - this.aimNdc.x) * lerp;
     this.aimNdc.y += (this.targetAim.y - this.aimNdc.y) * lerp;
     this.waveTime = nowSec;
 
-    // Smoothly lower/lift thumb hammer based on press/release
-    const targetThumb = this.thumbPressed ? 0.18 : 0.86;
-    this.thumbLift += (targetThumb - this.thumbLift) * (1 - Math.exp(-26 * clamp(dt, 0.001, 0.08)));
+    if (this._tapPulseTimer > 0) {
+      this._tapPulseTimer = Math.max(0, this._tapPulseTimer - safeDt);
+    }
+
+    const isHammerDown = this.thumbPressed || this.externalThumbPressed || this._tapPulseTimer > 0;
+    const targetThumb = isHammerDown ? 0.16 : 0.86;
+    this.thumbLift += (targetThumb - this.thumbLift) * (1 - Math.exp(-32 * safeDt));
 
     let firedThisFrame = false;
     let resetThisFrame = false;
@@ -165,7 +251,7 @@ export class MouseFallbackInput {
     const targetRing = this.isBlaster ? 1.0 : 0.12 + Math.sin(nowSec * 2.1 + 0.6) * 0.05;
     const targetPinky = this.isBlaster ? 1.0 : 0.16 + Math.sin(nowSec * 2.1 + 1.2) * 0.05;
 
-    const fLerp = 1 - Math.exp(-14 * clamp(dt, 0.001, 0.08));
+    const fLerp = 1 - Math.exp(-14 * safeDt);
     this.fingerAnim.index += (targetIndex - this.fingerAnim.index) * fLerp;
     this.fingerAnim.middle += (targetMiddle - this.fingerAnim.middle) * fLerp;
     this.fingerAnim.ring += (targetRing - this.fingerAnim.ring) * fLerp;
@@ -180,8 +266,6 @@ export class MouseFallbackInput {
       tipExt: 1.85 - curlFactor * 0.85,
     });
 
-    // Base right-hand pistol orientation: palm facing left (-X), dorsal facing right (+X), fingers along -Z
-    // That corresponds to a -90° roll around Z from palm-down, blended smoothly toward slight tilt in open hand
     const gunRoll = this.isBlaster ? -Math.PI * 0.48 : -Math.PI * 0.22;
     this._euler.set(
       this.aimNdc.y * 0.42,
@@ -191,14 +275,21 @@ export class MouseFallbackInput {
     );
     this._quat.setFromEuler(this._euler);
 
-    this._pos.set(
-      0.24 + this.aimNdc.x * 0.24,
-      -0.21 + this.aimNdc.y * 0.15,
-      -0.58
-    );
+    if (this.isPortrait) {
+      this._pos.set(
+        0.10 + this.aimNdc.x * 0.14,
+        -0.27 + this.aimNdc.y * 0.12,
+        -0.68
+      );
+    } else {
+      this._pos.set(
+        0.24 + this.aimNdc.x * 0.24,
+        -0.21 + this.aimNdc.y * 0.15,
+        -0.58
+      );
+    }
 
-    // Thumb direction in local hand space: moves down toward palm/index when thumbLift drops
-    const liftAngle = (this.thumbLift - 0.18) / 0.68; // 0..1
+    const liftAngle = (this.thumbLift - 0.16) / 0.70;
     const thumbDir = new THREE.Vector3(
       -0.78 + (1 - liftAngle) * 0.22,
       0.16 - (1 - liftAngle) * 0.28,

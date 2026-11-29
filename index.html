@@ -2,7 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#1b3652" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <title>SOLSTICE — First-Person Hand-Tracked Blaster Gallery</title>
     <meta
       name="description"
@@ -77,8 +83,17 @@
         </div>
 
         <div class="hud-group hud-controls-panel">
-          <button id="btn-input-mode" class="icon-btn" title="Switch between Webcam and Mouse mode">
-            <span id="input-mode-label">WEBCAM</span>
+          <button id="btn-flip-camera" class="icon-btn is-hidden" title="Switch Front / Rear Camera" aria-label="Switch Camera">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
+              <path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5" />
+              <circle cx="12" cy="12" r="3" />
+              <path d="m18 22-3-3 3-3" />
+              <path d="m6 2 3 3-3 3" />
+            </svg>
+          </button>
+          <button id="btn-input-mode" class="icon-btn" title="Switch between Camera and Touch/Mouse mode">
+            <span id="input-mode-label">CAMERA</span>
           </button>
           <button id="btn-sound" class="icon-btn" title="Toggle Audio" aria-label="Toggle Audio">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
@@ -91,7 +106,7 @@
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="3" />
               <path
-                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
               />
             </svg>
           </button>
@@ -126,10 +141,20 @@
           </label>
           <input id="slider-smooth" type="range" min="0.5" max="2.5" step="0.1" value="1.3" />
         </div>
+        <div class="setting-row">
+          <label for="select-delegate">
+            <span>Tracking Engine</span>
+            <span id="val-delegate" class="mono">CPU</span>
+          </label>
+          <select id="select-delegate" class="setting-select">
+            <option value="CPU" selected>CPU (Most Reliable · Mobile &amp; Desktop)</option>
+            <option value="GPU">GPU (Hardware WebGL)</option>
+          </select>
+        </div>
         <div class="setting-toggle-row">
           <label class="checkbox-label">
             <input id="chk-show-pip" type="checkbox" checked />
-            <span>Show Webcam Tracker PIP</span>
+            <span>Show Camera Tracker PIP</span>
           </label>
         </div>
         <div class="setting-toggle-row">
@@ -139,15 +164,15 @@
           </label>
         </div>
         <p class="popover-tip">
-          Tip: Point comfortably at the screen with index extended and ring/pinky curled. Snap thumb down toward your index knuckle to fire once, then lift to re-cock.
+          Tip: Hold your hand clearly in good light with index extended and ring/pinky curled. Drop thumb toward your index knuckle to fire once, then lift to re-cock.
         </p>
       </aside>
 
-      <!-- Bottom-Left Live Webcam PIP + Hand Telemetry Dock -->
-      <aside id="tracker-dock" class="tracker-dock is-hidden" aria-label="Live Hand Telemetry">
+      <!-- Bottom-Left Live Webcam PIP + Hand Telemetry Dock (kept rendered via opacity so mobile video decoding never stalls) -->
+      <aside id="tracker-dock" class="tracker-dock is-dock-hidden" aria-label="Live Hand Telemetry">
         <div class="tracker-visual-row">
           <div class="pip-frame" id="pip-frame">
-            <video id="webcam-video" autoplay playsinline muted></video>
+            <video id="webcam-video" autoplay playsinline webkit-playsinline muted></video>
             <canvas id="skeleton-canvas" width="208" height="156"></canvas>
             <div id="pip-placeholder" class="pip-placeholder">
               <span id="pip-placeholder-text">MOUSE DEMO</span>
@@ -179,6 +204,19 @@
         </div>
       </aside>
 
+      <!-- Bottom-Right Mobile Touch Action Pad (shown in Touch Mode on mobile/tablet) -->
+      <div id="touch-controls" class="touch-controls is-hidden" aria-label="Touch Blaster Controls">
+        <button id="btn-touch-morph" class="touch-morph-btn" type="button" aria-label="Toggle Hand or Solar Blaster">
+          <span class="touch-morph-kicker mono">MODE</span>
+          <span id="touch-morph-label" class="touch-morph-label">BLASTER</span>
+        </button>
+        <button id="btn-touch-fire" class="touch-fire-btn" type="button" aria-label="Drop Thumb Hammer to Fire">
+          <span class="touch-fire-ring"></span>
+          <span id="touch-fire-label" class="touch-fire-label">FIRE</span>
+          <span class="touch-fire-sub mono">HAMMER</span>
+        </button>
+      </div>
+
       <!-- Bottom-Right Compact Target Legend (only during Zen / Title or first 10s) -->
       <aside id="legend-chip" class="legend-chip is-hidden" aria-label="Target Values">
         <span class="legend-item"><i class="dot dot-terra"></i>Disc 100</span>
@@ -194,7 +232,7 @@
             <span class="brand-kicker mono">FIRST-PERSON HAND-TRACKED GALLERY</span>
             <h1>SOLSTICE</h1>
             <p class="brand-subtitle">
-              Your webcam turns your bare hand into an articulated 3D clockwork instrument. Aim across the sunlit sandstone gallery and master the single-action thumb hammer.
+              Your camera turns your bare hand into an articulated 3D clockwork instrument. Aim across the sunlit sandstone gallery and master the single-action thumb hammer.
             </p>
           </div>
 
@@ -265,7 +303,7 @@
               <span id="btn-start-webcam-text">Enable Webcam &amp; Play</span>
             </button>
             <button id="btn-start-mouse" class="btn-secondary">
-              Play with Mouse Demo
+              <span id="btn-start-mouse-text">Play with Mouse Demo</span>
             </button>
           </div>
 

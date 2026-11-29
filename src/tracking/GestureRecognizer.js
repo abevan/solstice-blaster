@@ -106,11 +106,44 @@ export class GestureRecognizer {
     return clamp(this.settings.thumbFireThreshold + 0.16, 0.44, 0.74);
   }
 
+  _selectHandIndex(result) {
+    const count = Math.min(result.landmarks.length, result.worldLandmarks.length);
+    if (count <= 1) return 0;
+
+    // Pick the most prominent hand (largest normalized span, slight preference for center of frame)
+    let bestIdx = 0;
+    let bestScore = -1;
+    for (let h = 0; h < count; h++) {
+      const lm = result.landmarks[h];
+      if (!lm || lm.length < 21) continue;
+      let minX = 1, maxX = 0, minY = 1, maxY = 0;
+      for (let i = 0; i < 21; i++) {
+        if (lm[i].x < minX) minX = lm[i].x;
+        if (lm[i].x > maxX) maxX = lm[i].x;
+        if (lm[i].y < minY) minY = lm[i].y;
+        if (lm[i].y > maxY) maxY = lm[i].y;
+      }
+      const area = (maxX - minX) * (maxY - minY);
+      const cx = (minX + maxX) * 0.5;
+      const cy = (minY + maxY) * 0.5;
+      const centerBonus = 1 - Math.hypot(cx - 0.5, cy - 0.5) * 0.6;
+      const score = area * Math.max(0.4, centerBonus);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = h;
+      }
+    }
+    return bestIdx;
+  }
+
   /**
    * Process a MediaPipe HandLandmarkerResult for the current frame.
    * Returns a normalized HandTelemetry object consumed by HandBlasterRig, HUD, and main loop.
    */
-  process(result, nowSec, dt) {
+  process(result, nowSec, dt, options = {}) {
+    const mirrored = options.mirrored !== false;
+    const isPortrait = Boolean(options.isPortrait);
+
     const hasHand =
       result &&
       result.landmarks &&
@@ -146,23 +179,37 @@ export class GestureRecognizer {
     }
 
     this.lastSeenTime = nowSec;
-    const normLm = result.landmarks[0];
-    const worldLm = result.worldLandmarks[0];
+    const handIdx = this._selectHandIndex(result);
+    const normLm = result.landmarks[handIdx];
+    const worldLm = result.worldLandmarks[handIdx];
 
-    // MediaPipe handedness on an unmirrored selfie webcam reports "Left" for the user's physical Right hand
-    // because camera views the person face-on. Flip category to match user's own physical hand.
+    // On an unmirrored selfie camera, MediaPipe views the person face-on so physical Right appears "Left".
+    // On a rear camera looking outward, MediaPipe's handedness already matches the user's first-person hand.
     const handedEntry =
-      (result.handedness && result.handedness[0] && result.handedness[0][0]) ||
-      (result.handednesses && result.handednesses[0] && result.handednesses[0][0]);
+      (result.handedness && result.handedness[handIdx] && result.handedness[handIdx][0]) ||
+      (result.handednesses && result.handednesses[handIdx] && result.handednesses[handIdx][0]);
     if (handedEntry && handedEntry.categoryName) {
-      this.handedness = handedEntry.categoryName === 'Left' ? 'right' : 'left';
+      this.handedness = mirrored
+        ? handedEntry.categoryName === 'Left'
+          ? 'right'
+          : 'left'
+        : handedEntry.categoryName === 'Right'
+          ? 'right'
+          : 'left';
     }
     const isRight = this.handedness === 'right';
 
-    // 1. Transform 3D world landmarks into First-Person Mirrored Three.js Space:
-    //    P_three = (-wx, -wy, +wz). Determinant = (-1)*(-1)*(+1) = +1 (exact proper rotation).
-    for (let i = 0; i < 21; i++) {
-      this._pts[i].set(-worldLm[i].x, -worldLm[i].y, worldLm[i].z);
+    // 1. Transform 3D world landmarks into First-Person Three.js Space (proper rotation, det = +1):
+    //    Front selfie (mirrored):  (-wx, -wy, +wz)
+    //    Rear camera (unmirrored): (+wx, -wy, -wz)
+    if (mirrored) {
+      for (let i = 0; i < 21; i++) {
+        this._pts[i].set(-worldLm[i].x, -worldLm[i].y, worldLm[i].z);
+      }
+    } else {
+      for (let i = 0; i < 21; i++) {
+        this._pts[i].set(worldLm[i].x, -worldLm[i].y, -worldLm[i].z);
+      }
     }
 
     const wrist = this._pts[0];
@@ -262,18 +309,18 @@ export class GestureRecognizer {
     const thumbDistalDir = new THREE.Vector3().subVectors(thumbTipL, thumbIpL).normalize();
     const thumbIpCurl = clamp(Math.acos(clamp(thumbDir.dot(thumbDistalDir), -1, 1)), 0, 1.35);
 
-    // 6. Finger-gun gesture recognition (supports 1-finger AND 2-finger guns!)
-    //    Index extended + Ring & Pinky clearly curled.
+    // 6. Finger-gun gesture recognition (supports 1-finger AND 2-finger guns,
+    //    tuned to stay reliable even when foreshortened pointing straight at a phone camera)
     const indexExtended =
-      fingers.index.pipCurl < 0.72 && fingers.index.dipCurl < 0.72 && fingers.index.tipExt > 1.45;
-    const ringCurled = fingers.ring.pipCurl > 0.88 || fingers.ring.tipExt < 1.32;
-    const pinkyCurled = fingers.pinky.pipCurl > 0.82 || fingers.pinky.tipExt < 1.25;
+      fingers.index.pipCurl < 0.86 && fingers.index.dipCurl < 0.86 && fingers.index.tipExt > 1.30;
+    const ringCurled = fingers.ring.pipCurl > 0.72 || fingers.ring.tipExt < 1.40;
+    const pinkyCurled = fingers.pinky.pipCurl > 0.68 || fingers.pinky.tipExt < 1.35;
 
     // Also allow middle finger either curled (1-finger pistol) OR aligned with index (2-finger pistol)
-    const middleCurled = fingers.middle.pipCurl > 0.85 || fingers.middle.tipExt < 1.38;
+    const middleCurled = fingers.middle.pipCurl > 0.74 || fingers.middle.tipExt < 1.44;
     const middlePairedWithIndex =
-      fingers.middle.pipCurl < 0.78 &&
-      Math.abs(fingers.index.mcpSplay - fingers.middle.mcpSplay) < 0.34;
+      fingers.middle.pipCurl < 0.85 &&
+      Math.abs(fingers.index.mcpSplay - fingers.middle.mcpSplay) < 0.42;
 
     const rawGunMatch = indexExtended && ringCurled && pinkyCurled && (middleCurled || middlePairedWithIndex);
 
@@ -281,11 +328,11 @@ export class GestureRecognizer {
     const targetConf = rawGunMatch ? 1 : 0;
     this.blasterConfidence += (targetConf - this.blasterConfidence) * (1 - Math.exp(-14 * clamp(dt, 0.001, 0.08)));
 
-    if (!this.isBlaster && this.blasterConfidence > 0.66) {
+    if (!this.isBlaster && this.blasterConfidence > 0.62) {
       this.isBlaster = true;
       // Start cocked if thumb is reasonably up, otherwise wait for a clean lift
       this.triggerState = 'cocked';
-    } else if (this.isBlaster && this.blasterConfidence < 0.30) {
+    } else if (this.isBlaster && this.blasterConfidence < 0.28) {
       this.isBlaster = false;
       this.triggerState = 'cocked';
     }
@@ -340,28 +387,31 @@ export class GestureRecognizer {
       }
     }
 
-    // 9. First-Person Wrist Viewport Position (mirrored X so physical right = screen right)
-    const mirrorWristX = 1 - normLm[0].x;
-    const mirrorWristY = 1 - normLm[0].y;
-    // Map normalized screen position into comfortable 1st-person foreground box
-    const sideBias = isRight ? 0.12 : -0.12;
+    // 9. First-Person Wrist Viewport Position (mirror X for front camera; keep unmirrored for rear camera)
+    const screenWristX = mirrored ? 1 - normLm[0].x : normLm[0].x;
+    const screenWristY = 1 - normLm[0].y;
+    // Map normalized screen position into comfortable 1st-person foreground box (tighter on portrait phones)
+    const xSpan = isPortrait ? 0.42 : 0.78;
+    const ySpan = isPortrait ? 0.44 : 0.54;
+    const sideBias = isRight ? (isPortrait ? 0.06 : 0.12) : isPortrait ? -0.06 : -0.12;
+    const baseZ = isPortrait ? -0.68 : -0.58;
+    const baseY = isPortrait ? -0.22 : -0.14;
     this._rawPos.set(
-      (mirrorWristX - 0.5) * 0.78 + sideBias,
-      (mirrorWristY - 0.52) * 0.54 - 0.14,
-      -0.58 + clamp(normLm[0].z * 0.5, -0.08, 0.08)
+      (screenWristX - 0.5) * xSpan + sideBias,
+      (screenWristY - 0.52) * ySpan + baseY,
+      baseZ + clamp(normLm[0].z * 0.5, -0.08, 0.08)
     );
     this.posFilter.filter(this._rawPos, nowSec, this.smoothedHandPos);
 
     // 10. Hybrid Aim Solver (Normalized index knuckle screen position + wrist/index pointing angle)
-    //     Mirror X: physical right -> +1 NDC; Y: physical up -> +1 NDC
-    const mirrorKnuckleX = 1 - normLm[5].x;
-    const mirrorKnuckleY = 1 - normLm[5].y;
+    const screenKnuckleX = mirrored ? 1 - normLm[5].x : normLm[5].x;
+    const screenKnuckleY = 1 - normLm[5].y;
     const indexTipW = this._pts[8];
     const pointDir = this._v1.subVectors(indexTipW, indexMcp).normalize();
 
     // Base screen position mapped to [-1, 1] + natural directional tilt contribution
-    const posNdcX = (mirrorKnuckleX - 0.5) * 2.15;
-    const posNdcY = (mirrorKnuckleY - 0.48) * 1.95;
+    const posNdcX = (screenKnuckleX - 0.5) * 2.15;
+    const posNdcY = (screenKnuckleY - 0.48) * 1.95;
     const angleNdcX = pointDir.x * 0.72;
     const angleNdcY = pointDir.y * 0.68;
 

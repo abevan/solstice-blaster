@@ -42,13 +42,15 @@ class SolsticeGame {
     this.camRecoil = 0;
 
     // 1. Setup Three.js Renderer, Scene & First-Person Camera
+    this.isTouchDevice = 'ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0;
+    this.isPortrait = window.innerWidth < window.innerHeight;
+    this.isMobileViewport = Math.min(window.innerWidth, window.innerHeight) <= 720 || this.isTouchDevice;
+
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -69,17 +71,33 @@ class SolsticeGame {
     this.effects = new EffectsSystem(this.scene);
     this.sound = new SoundEngine();
 
-    // 3. Hand Tracking & Mouse Fallback Input
+    // 3. Hand Tracking & Mouse / Touch Fallback Input
     this.handTracker = new HandTracker(this.videoEl);
     this.gesture = new GestureRecognizer();
     this.mouseInput = new MouseFallbackInput(this.canvas);
     this.webcamOverlay = new WebcamOverlay();
+
+    // Apply initial viewport-aware FOV, DPR, and portrait target framing
+    this._onResize();
 
     // 4. HUD & Overlays
     this.hud = new HUDController({
       onStartWebcam: (mode) => this.startWithWebcam(mode),
       onStartMouse: (mode) => this.startWithMouse(mode),
       onToggleInputSource: () => this.toggleInputSource(),
+      onFlipCamera: () => this.flipCamera(),
+      onDelegateChange: (delegate) => this.setTrackingDelegate(delegate),
+      onTouchMorph: () => {
+        if (this.inputSource === 'mouse') {
+          const isBlaster = this.mouseInput.toggleBlaster();
+          this.hud.showBanner(isBlaster ? 'SOLAR BLASTER ARMED' : 'OPEN HAND MIRROR');
+        }
+      },
+      onTouchFireChange: (pressed) => {
+        if (this.inputSource === 'mouse') {
+          this.mouseInput.setThumbPressed(pressed);
+        }
+      },
       onToggleMute: () => this.sound.toggleMute(),
       onSettingsChange: (partial) => {
         this.gesture.updateSettings(partial);
@@ -90,6 +108,7 @@ class SolsticeGame {
       onRestart: (mode) => this.startRound(mode),
       onReturnToMenu: () => this.returnToTitle(),
     });
+    this.hud.setDelegateLabel(this.handTracker.preferredDelegate);
 
     // Reusable raycaster & vectors
     this._raycaster = new THREE.Raycaster();
@@ -102,8 +121,14 @@ class SolsticeGame {
     this.targets.spawnShowcaseTargets();
     this.hud.showTitleScreen();
 
-    // Resize handling
+    // Resize, orientation & tab-resume handling
     window.addEventListener('resize', () => this._onResize());
+    window.addEventListener('orientationchange', () => setTimeout(() => this._onResize(), 120));
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && this.inputSource === 'webcam') {
+        this.handTracker.ensurePlaying();
+      }
+    });
 
     // Expose clean test/debug interface
     window.__SOLSTICE_DEBUG__ = {
@@ -122,6 +147,9 @@ class SolsticeGame {
         phase: this.phase,
         mode: this.mode,
         inputSource: this.inputSource,
+        delegate: this.handTracker.delegate,
+        facingMode: this.handTracker.facingMode,
+        framesProcessed: this.handTracker.framesProcessed,
         morph: this.handRig.morph,
         isBlaster: this.prevIsBlaster,
         triggerState: this.inputSource === 'webcam' ? this.gesture.triggerState : this.mouseInput.triggerState,
@@ -143,17 +171,31 @@ class SolsticeGame {
   }
 
   _onResize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.camera.aspect = w / h;
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const aspect = w / h;
+    this.isPortrait = aspect < 0.95;
+    this.isMobileViewport = Math.min(w, h) <= 720 || this.isTouchDevice;
+
+    // Widen vertical FOV on portrait phones so the sunlit courtyard & targets stay comfortably in view
+    const fov = aspect < 1.1 ? Math.min(80, Math.max(56, 56 / Math.pow(aspect, 0.38))) : 56;
+    this.camera.fov = fov;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
+
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobileViewport ? 1.5 : 2));
     this.renderer.setSize(w, h);
+
+    // Keep target lanes framed neatly inside narrower portrait screens
+    const widthScale = aspect < 1 ? Math.max(0.54, Math.min(1, aspect * 1.18)) : 1;
+    this.targets?.setPlayfieldWidthScale(widthScale);
+    this.mouseInput?.setPortrait(this.isPortrait);
   }
 
   async startWithWebcam(mode) {
     this.sound.ensureContext();
     this.hud.clearError();
-    this.hud.setLoading(true, 'Requesting webcam permission…');
+    this.hud.setLoading(true, 'Requesting camera permission…');
 
     try {
       if (!this.handTracker.isStreaming && !this.handTracker.syntheticProvider) {
@@ -167,18 +209,50 @@ class SolsticeGame {
       this.inputSource = 'webcam';
       this.mouseInput.disable();
       this.gesture.reset();
+      this.webcamOverlay.setMirrored(this.handTracker.isMirrored);
       this.webcamOverlay.setMode('webcam');
+      this.hud.setDelegateLabel(this.handTracker.delegate);
       this.hud.setInputSourceLabel('webcam');
       this.startRound(mode);
-      this.hud.showBanner('FORM A FINGER GUN · DROP THUMB TO FIRE');
+      this.handTracker.ensurePlaying();
+      this.hud.showBanner('SHOW HAND · FINGER GUN · DROP THUMB TO FIRE');
     } catch (err) {
       console.error('Webcam / MediaPipe init failed:', err);
       this.hud.setLoading(false);
+      const fallbackName = this.isTouchDevice ? 'Play with Touch Controls' : 'Play with Mouse Demo';
       const reason =
         err && err.name === 'NotAllowedError'
-          ? 'Camera permission was denied. Allow webcam access in your browser bar, or click "Play with Mouse Demo".'
-          : `Could not start webcam hand tracking (${err?.message || 'camera unavailable'}). You can try "Play with Mouse Demo" right away.`;
+          ? `Camera permission was denied. Allow camera access in your browser settings, or tap "${fallbackName}".`
+          : `Could not start camera hand tracking (${err?.message || 'camera unavailable'}). You can try "${fallbackName}" right away.`;
       this.hud.showError(reason);
+    }
+  }
+
+  async flipCamera() {
+    if (this.inputSource !== 'webcam') return;
+    try {
+      this.hud.showBanner('SWITCHING CAMERA…');
+      const facing = await this.handTracker.switchCamera();
+      this.gesture.reset();
+      this.webcamOverlay.setMirrored(this.handTracker.isMirrored);
+      this.handTracker.ensurePlaying();
+      this.hud.showBanner(facing === 'environment' ? 'REAR CAMERA ACTIVE' : 'FRONT CAMERA ACTIVE');
+    } catch (err) {
+      console.warn('Camera flip failed:', err);
+      this.hud.showBanner('SINGLE CAMERA AVAILABLE');
+    }
+  }
+
+  async setTrackingDelegate(delegate) {
+    try {
+      this.hud.showBanner(`SWITCHING TO ${delegate} ENGINE…`);
+      await this.handTracker.setDelegate(delegate);
+      this.hud.setDelegateLabel(this.handTracker.delegate);
+      this.hud.showBanner(`HAND TRACKER · ${this.handTracker.delegate}`);
+    } catch (err) {
+      console.warn('Delegate switch failed:', err);
+      this.hud.setDelegateLabel(this.handTracker.delegate);
+      this.hud.showBanner(`USING ${this.handTracker.delegate} ENGINE`);
     }
   }
 
@@ -190,7 +264,11 @@ class SolsticeGame {
     this.webcamOverlay.setMode('mouse');
     this.hud.setInputSourceLabel('mouse');
     this.startRound(mode);
-    this.hud.showBanner('MOUSE AIM · RIGHT-CLICK/F MORPH · CLICK/SPACE THUMB');
+    this.hud.showBanner(
+      this.isTouchDevice
+        ? 'DRAG TO AIM · TAP TARGETS OR PRESS FIRE'
+        : 'MOUSE AIM · RIGHT-CLICK/F MORPH · CLICK/SPACE THUMB'
+    );
   }
 
   async toggleInputSource() {
@@ -201,7 +279,7 @@ class SolsticeGame {
       this.inputSource = 'mouse';
       this.webcamOverlay.setMode('mouse');
       this.hud.setInputSourceLabel('mouse');
-      this.hud.showBanner('SWITCHED TO MOUSE DEMO MODE');
+      this.hud.showBanner(this.isTouchDevice ? 'SWITCHED TO TOUCH CONTROLS' : 'SWITCHED TO MOUSE DEMO MODE');
     }
   }
 
@@ -245,11 +323,14 @@ class SolsticeGame {
     });
     const euler = new THREE.Euler(0.08 + Math.sin(elapsed * 0.9) * 0.08, wave * 0.22, -Math.PI * (showBlaster ? 0.46 : 0.25), 'YXZ');
     const quat = new THREE.Quaternion().setFromEuler(euler);
+    const idlePos = this.isPortrait
+      ? new THREE.Vector3(0.14 + wave * 0.03, -0.28 + Math.cos(elapsed * 1.2) * 0.02, -0.68)
+      : new THREE.Vector3(0.32 + wave * 0.05, -0.22 + Math.cos(elapsed * 1.2) * 0.02, -0.58);
     return {
       detected: true,
       source: 'idle',
       handedness: 'right',
-      wristPosition: new THREE.Vector3(0.32 + wave * 0.05, -0.22 + Math.cos(elapsed * 1.2) * 0.02, -0.58),
+      wristPosition: idlePos,
       wristQuaternion: quat,
       fingers: {
         index: finger(0.05, -0.04),
@@ -366,12 +447,15 @@ class SolsticeGame {
     this._elapsed += dt;
     const nowSec = nowMs / 1000;
 
-    // 1. Acquire Hand Telemetry from Webcam / Mouse / Idle Showcase
+    // 1. Acquire Hand Telemetry from Webcam / Mouse / Touch / Idle Showcase
     let telemetry;
     if (this.phase === 'playing') {
       if (this.inputSource === 'webcam') {
         const result = this.handTracker.detect(nowMs);
-        telemetry = this.gesture.process(result, nowSec, dt);
+        telemetry = this.gesture.process(result, nowSec, dt, {
+          mirrored: this.handTracker.isMirrored,
+          isPortrait: this.isPortrait,
+        });
       } else {
         telemetry = this.mouseInput.update(nowSec, dt);
       }
@@ -406,7 +490,8 @@ class SolsticeGame {
     this._raycaster.setFromCamera(this._ndc, this.camera);
     const ray = this._raycaster.ray;
 
-    const aimHit = this.phase === 'playing' ? this.targets.findAimTarget(ray.origin, ray.direction, 2.4) : null;
+    const assistDeg = this.isMobileViewport ? 3.0 : 2.4;
+    const aimHit = this.phase === 'playing' ? this.targets.findAimTarget(ray.origin, ray.direction, assistDeg) : null;
     let aimStatus = 'idle';
 
     if (aimHit) {
@@ -433,7 +518,12 @@ class SolsticeGame {
     if (this.phase === 'playing') {
       const screenAim = this._projectToScreen(this._aimWorldPoint);
       this.hud.updateReticle(screenAim.x, screenAim.y, telemetry, aimStatus);
-      this.webcamOverlay.update(telemetry);
+      this.hud.updateTouchControls(telemetry);
+      this.webcamOverlay.update(telemetry, {
+        delegate: this.handTracker.delegate,
+        videoReady: this.videoEl.readyState >= 2 && this.videoEl.videoWidth > 0,
+        framesProcessed: this.handTracker.framesProcessed,
+      });
 
       if (this.mode === 'trial') {
         this.stats.timeRemaining -= dt;
