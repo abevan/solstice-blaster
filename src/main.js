@@ -193,16 +193,37 @@ class SolsticeGame {
   }
 
   async startWithWebcam(mode) {
+    if (this._startingCamera) return;
+    this._startingCamera = true;
+    const attemptId = (this._cameraAttemptId = (this._cameraAttemptId || 0) + 1);
+    const fromInGame = this.phase !== 'title';
+
+    const reportStatus = (msg) => {
+      if (this._cameraAttemptId !== attemptId) return;
+      this.hud.setLoading(true, msg);
+      if (fromInGame) {
+        this.hud.showBanner(msg.toUpperCase());
+      }
+    };
+
     this.sound.ensureContext();
     this.hud.clearError();
-    this.hud.setLoading(true, 'Requesting camera permission…');
+    reportStatus('Requesting camera permission…');
 
     try {
       if (!this.handTracker.isStreaming && !this.handTracker.syntheticProvider) {
-        await this.handTracker.startCamera((msg) => this.hud.setLoading(true, msg));
+        await this.handTracker.startCamera(reportStatus);
       }
+      if (this._cameraAttemptId !== attemptId) {
+        this.handTracker.stopCamera();
+        return;
+      }
+
       if (!this.handTracker.isReady && !this.handTracker.syntheticProvider) {
-        await this.handTracker.initModel((msg) => this.hud.setLoading(true, msg));
+        await this.handTracker.initModel(reportStatus);
+      }
+      if (this._cameraAttemptId !== attemptId) {
+        return;
       }
 
       this.hud.setLoading(false);
@@ -214,17 +235,27 @@ class SolsticeGame {
       this.hud.setDelegateLabel(this.handTracker.delegate);
       this.hud.setInputSourceLabel('webcam');
       this.startRound(mode);
+      // Kick playback again on next frame once #tracker-dock is opacity: 1 and unobscured
       this.handTracker.ensurePlaying();
+      requestAnimationFrame(() => this.handTracker.ensurePlaying());
       this.hud.showBanner('SHOW HAND · FINGER GUN · DROP THUMB TO FIRE');
     } catch (err) {
+      if (this._cameraAttemptId !== attemptId) return;
       console.error('Webcam / MediaPipe init failed:', err);
       this.hud.setLoading(false);
       const fallbackName = this.isTouchDevice ? 'Play with Touch Controls' : 'Play with Mouse Demo';
       const reason =
         err && err.name === 'NotAllowedError'
           ? `Camera permission was denied. Allow camera access in your browser settings, or tap "${fallbackName}".`
-          : `Could not start camera hand tracking (${err?.message || 'camera unavailable'}). You can try "${fallbackName}" right away.`;
+          : err && err.name === 'TimeoutError'
+            ? `${err.message} Or tap "${fallbackName}".`
+            : `Could not start camera hand tracking (${err?.message || 'camera unavailable'}). You can try "${fallbackName}" right away.`;
       this.hud.showError(reason);
+      if (fromInGame) {
+        this.hud.showBanner(err?.name === 'TimeoutError' ? 'CAMERA TIMED OUT · STAYING IN TOUCH MODE' : 'CAMERA UNAVAILABLE · USE TOUCH MODE');
+      }
+    } finally {
+      this._startingCamera = false;
     }
   }
 
@@ -257,6 +288,10 @@ class SolsticeGame {
   }
 
   startWithMouse(mode) {
+    // Cancel any in-flight camera startup immediately so user is never stuck waiting
+    this._cameraAttemptId = (this._cameraAttemptId || 0) + 1;
+    this._startingCamera = false;
+    this.hud.setLoading(false);
     this.sound.ensureContext();
     this.hud.clearError();
     this.inputSource = 'mouse';

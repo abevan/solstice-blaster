@@ -177,9 +177,39 @@ export class HandTracker {
     }
   }
 
+  _withTimeout(promise, ms, timeoutMessage) {
+    let timerId;
+    const timeout = new Promise((_, reject) => {
+      timerId = setTimeout(() => {
+        const err = new Error(timeoutMessage);
+        err.name = 'TimeoutError';
+        reject(err);
+      }, ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timerId));
+  }
+
+  async _tryPlayVideo(timeoutMs = 1000) {
+    if (!this.video) return;
+    try {
+      const p = this.video.play();
+      if (p && typeof p.then === 'function') {
+        await Promise.race([
+          p.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+        ]);
+      }
+    } catch {
+      // Will retry automatically via ensurePlaying() once dock is visible
+    }
+  }
+
   async startCamera(onStatus, facingMode = this.facingMode) {
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      throw new Error('Camera requires an HTTPS connection.');
+    }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Camera access requires HTTPS and a supported browser.');
+      throw new Error('Camera API unavailable here. Try opening in Safari or Chrome.');
     }
 
     this.stopCamera();
@@ -187,21 +217,16 @@ export class HandTracker {
     this._ensureVideoAttrs();
 
     onStatus?.('Requesting camera permission…');
+    const slowPromptTimer = setTimeout(() => {
+      onStatus?.('Waiting for camera permission… Tap Allow (or open in Safari/Chrome).');
+    }, 4500);
 
-    const isMobile = this._isMobileDevice();
     const constraintCandidates = [
       {
         video: {
           facingMode: { ideal: this.facingMode },
-          width: { ideal: isMobile ? 480 : 640 },
-          height: { ideal: isMobile ? 640 : 480 },
-          frameRate: { ideal: 30, max: 60 },
-        },
-        audio: false,
-      },
-      {
-        video: {
-          facingMode: this.facingMode,
+          width: { ideal: 640 },
+          height: { ideal: 480 },
         },
         audio: false,
       },
@@ -212,21 +237,38 @@ export class HandTracker {
     ];
 
     let lastErr = null;
-    for (const constraints of constraintCandidates) {
-      try {
-        this.stream = await navigator.mediaDevices.getUserMedia(constraints);
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
-          throw err;
+    try {
+      for (const constraints of constraintCandidates) {
+        try {
+          this.stream = await this._withTimeout(
+            navigator.mediaDevices.getUserMedia(constraints),
+            15000,
+            'Camera permission timed out. Check your browser prompt or open directly in Safari / Chrome.'
+          );
+          break;
+        } catch (err) {
+          lastErr = err;
+          // Stop immediately on permission denial, timeout, or security blocks
+          if (
+            err &&
+            (err.name === 'NotAllowedError' ||
+              err.name === 'SecurityError' ||
+              err.name === 'TimeoutError' ||
+              err.name === 'NotReadableError')
+          ) {
+            throw err;
+          }
         }
       }
+    } finally {
+      clearTimeout(slowPromptTimer);
     }
 
     if (!this.stream) {
       throw lastErr || new Error('Could not open camera stream.');
     }
+
+    onStatus?.('Camera connected — starting video feed…');
 
     // Detect actual facing mode if browser reports it
     const track = this.stream.getVideoTracks()[0];
@@ -239,50 +281,38 @@ export class HandTracker {
 
     this.video.srcObject = this.stream;
 
-    // Kick play immediately inside user gesture chain (critical for iOS Safari)
-    const playPromise = this.video.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {});
-    }
+    // Kick play immediately inside user gesture chain without ever deadlocking
+    await this._tryPlayVideo(900);
 
-    // Wait until video dimensions & first frame are available (with safe timeout)
-    await new Promise((resolve, reject) => {
-      if (this.video.readyState >= 2 && this.video.videoWidth > 0) {
+    // Wait briefly for video metadata/dimensions (never hangs even if occluded during title modal)
+    await new Promise((resolve) => {
+      if (this.video.readyState >= 1 && this.video.videoWidth > 0) {
         resolve();
         return;
       }
 
       let settled = false;
-      const done = (fn, arg) => {
+      const done = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timeoutId);
         this.video.removeEventListener('loadedmetadata', onReady);
         this.video.removeEventListener('loadeddata', onReady);
         this.video.removeEventListener('canplay', onReady);
-        this.video.removeEventListener('error', onError);
-        fn(arg);
+        resolve();
       };
 
       const onReady = () => {
         if (this.video.videoWidth > 0 || this.video.readyState >= 2) {
-          done(resolve);
+          done();
         }
       };
-      const onError = (err) => done(reject, err);
-      const timeoutId = setTimeout(() => done(resolve), 3500);
+      const timeoutId = setTimeout(done, 1800);
 
       this.video.addEventListener('loadedmetadata', onReady);
       this.video.addEventListener('loadeddata', onReady);
       this.video.addEventListener('canplay', onReady);
-      this.video.addEventListener('error', onError);
     });
-
-    try {
-      await this.video.play();
-    } catch {
-      // May already be playing or will retry via ensurePlaying()
-    }
 
     this.isStreaming = true;
     this._lastVideoTime = -1;
@@ -300,7 +330,10 @@ export class HandTracker {
 
   ensurePlaying() {
     if (!this.isStreaming || !this.video || !this.stream) return;
-    if (this.video.paused) {
+    const now = performance.now();
+    if (this._lastPlayRetryMs && now - this._lastPlayRetryMs < 800) return;
+    if (this.video.paused || this.video.readyState === 0) {
+      this._lastPlayRetryMs = now;
       const p = this.video.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {});
